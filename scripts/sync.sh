@@ -42,4 +42,5 @@ for d in "$ROOT"/laws/*/; do
 done
 
 python3 "$ROOT/scripts/build_index.py"
+python3 "$ROOT/scripts/build_consolidation_graph.py"
 [ "$missing" -eq 0 ] && echo "동기화 완료" || { echo "일부 법령 누락 — 위 로그 확인" >&2; exit 1; }

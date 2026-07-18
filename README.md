@@ -10,13 +10,17 @@ Claude Code 스킬(`/permit-law`)의 백엔드 데이터로 사용되며, 오프
 - 각 법령은 마크다운 1파일, YAML frontmatter에 법령MST·법령ID·공포/시행일자·소관부처·law.go.kr 출처 포함
 
 ```
-laws/{법령명}/            법령 전문 (법률.md, 시행령.md, 시행규칙.md)
+laws/{법령명}/            [raw] 법령 전문 (법률.md, 시행령.md, 시행규칙.md) — sync가 덮어씀
 data/law-list.tsv         수록 법령 목록 (카테고리 \t 법령명) — 동기화 기준
 data/laws.json            법령 메타데이터 카탈로그 (자동 생성)
 data/permits.json         인허가 항목 76개 → 근거 법령·조문 매핑 (조문 대조 검증됨)
-data/consolidations.json  인허가 의제 조항 74개 (조문 제목 기준 자동 추출)
-scripts/sync.sh           legalize-kr에서 재동기화 + 인덱스 재생성
+data/consolidations.json  인허가 의제 조항 74개 위치 (조문 제목 기준 자동 추출)
+curated/                  [정리본] raw에서 파생한 자료 — sync 영향 없음 (curated/README.md 참조)
+  consolidations/         의제 관계 그래프: 각 호 파싱 845건, 피의제 조문 역인덱스 285종
+  checklists/             사업유형별 절차·인허가 체크리스트 8종 (공통/개발행위/주택/정비/도시개발/산단/물류/관광)
+scripts/sync.sh           legalize-kr에서 raw 재동기화 + 인덱스 재생성
 scripts/build_index.py    laws/ → laws.json, consolidations.json 생성
+scripts/build_consolidation_graph.py  의제 조항 각 호 파싱 → curated/consolidations/ 생성
 .claude/skills/permit-law/  인허가 법령 검색 스킬
 ```
 
@@ -53,11 +57,12 @@ grep -rn "인허가 의제" laws/
 법령은 수시로 개정되므로 주기적으로 동기화하세요.
 
 ```bash
-scripts/sync.sh          # legalize-kr 최신본 반영 + 인덱스 재생성
+scripts/sync.sh                              # legalize-kr 최신본 반영 + 인덱스 재생성
+python3 scripts/build_consolidation_graph.py # 의제 관계 그래프 재생성
 ```
 
 - 법령 추가/제외: `data/law-list.tsv` 수정 후 `scripts/sync.sh` 실행
-- `data/permits.json`은 수작업 큐레이션 파일이므로 sync가 덮어쓰지 않음.
+- `data/permits.json`과 `curated/checklists/`는 수작업 큐레이션이므로 sync가 덮어쓰지 않음.
   법령 개정으로 조문이 이동하면 직접 갱신 필요 (조문 존재 여부는 grep으로 확인 가능)
 - legalize-kr는 파이프라인 개선 시 force-push될 수 있으며, sync.sh가 이를 감안해 hard reset 방식으로 받아옴
 
