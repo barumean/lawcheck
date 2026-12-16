@@ -1,7 +1,7 @@
 "use strict";
 /* 입력 화면: /api/form 의 '사용자' 칸으로 양식을 자동 생성한다(양식이 바뀌어도 이 파일은 그대로).
    키 값은 다루지 않는다. 서버는 127.0.0.1 에서만 동작한다. */
-const LS = "lawcheck.card.v1", LSSTEP = "lawcheck.step.v1";
+const LS = "lawcheck.body0.v1", LSSTEP = "lawcheck.step.v1";
 const AREA_NAME = {"기본": "기본 정보", "행위": "하려는 행위", "규모": "규모", "입지": "입지 관련", "이력": "이력·기타"};
 const AREA_ORDER = ["기본", "행위", "규모", "입지", "이력"];
 const $ = (id) => document.getElementById(id);
@@ -43,20 +43,20 @@ function field(it) {
   const k = it["키"], t = it["유형"];
   const box = el("div", {class: "field", "data-key": k, "data-area": it["영역"]});
   const q = el("label", {class: "q"}, it["질문"] || k);
-  q.append(it["필수"] ? el("span", {class: "req", text: "*", title: "필수 (모르면 '모름')"}) : el("span", {class: "opt", text: "선택"}));
+  q.append(it["필수"] ? el("span", {class: "req", text: "*", title: "필수"}) : el("span", {class: "opt", text: "선택"}));
   box.append(q);
   const h = [];
   if (it["도움말"]) h.push(it["도움말"]);
   const hp = el("p", {class: "help"}, h.join(" "));
-  if (it["확인처"]) { hp.append(hp.textContent ? " " : ""); hp.append(el("b", {text: `어디서 확인: ${it["확인처"]}`})); }
+  if (it["확인처"]) { hp.append(hp.textContent ? " " : ""); hp.append(el("b", {text: `확인처: ${it["확인처"]}`})); }
   if (hp.textContent) box.append(hp);
   const opts = it["선택지"] || [];
   const cur = answers[k];
   if (t === "텍스트") {
-    const i = el("input", {type: "text", maxlength: "300", placeholder: k === "기본.사업지주소" ? "예: 서울특별시 중구 세종대로 110 (지번 또는 도로명)" : ""});
+    const i = el("input", {type: "text", maxlength: "300", placeholder: k === "기본.사업지주소" ? "예: 서울특별시 중구 세종대로 110" : ""});
     i.value = cur || ""; i.oninput = () => set(k, i.value); box.append(i);
   } else if (t === "숫자") {
-    const i = el("input", {type: "number", min: "0", step: "any", placeholder: "모르면 비워 두세요"});
+    const i = el("input", {type: "number", min: "0", step: "any", placeholder: "모르면 공란"});
     if (cur !== undefined && cur !== null && cur !== "") i.value = cur;
     i.oninput = () => set(k, i.value === "" ? null : Number(i.value));
     const u = unitOf(k); box.append(el("div", {class: "num"}, i, u ? el("span", {text: u}) : null));
@@ -116,27 +116,27 @@ function summary() {
   items.filter(visible).forEach((it) => {
     const v = answers[it["키"]], has = arr(v).length > 0 && !(arr(v).length === 1 && arr(v)[0] === "모름");
     if (!has && it["필수"]) miss.push(it["질문"]);
-    const txt = Array.isArray(v) ? v.join(", ") : (v === null || v === undefined || v === "" ? "(비움 = 모름)" : String(v) + unitOf(it["키"]));
+    const txt = Array.isArray(v) ? v.join(", ") : (v === null || v === undefined || v === "" ? "(모름)" : String(v) + unitOf(it["키"]));
     rows.push(el("tr", {}, el("td", {text: it["질문"]}), el("td", {text: txt})));
   });
-  box.replaceChildren(el("h3", {text: "입력 내용 확인"}),
-    miss.length ? el("div", {class: "notice"}, "아직 '모름'/빈칸인 필수 칸: " + miss.join(" · ") + " — 그대로 실행해도 되지만 관련 법이 '검토 필요'로 늘어납니다.") : el("p", {class: "hint", text: "필수 칸이 모두 채워졌습니다."}),
+  box.replaceChildren(el("h3", {text: "입력 확인"}),
+    miss.length ? el("div", {class: "notice"}, "미입력 항목은 검토 필요로 표시: " + miss.join(" · ")) : null,
     el("table", {class: "sum"}, ...rows));
   box.hidden = false;
 }
 
-/* ───── 카드 JSON ───── */
-function toCard() {
-  const card = {"사업명": "", "기본.사업지주소": String(answers["기본.사업지주소"] || "").trim(), "답": {}};
+/* ───── 입력값 저장·불러오기 ───── */
+function toForm() {
+  const body0 = {"사업명": "", "기본.사업지주소": String(answers["기본.사업지주소"] || "").trim(), "답": {}};
   items.forEach((it) => {
     const k = it["키"]; if (k === "기본.사업지주소") return; const v = answers[k];
-    if (it["유형"] === "복수") card["답"][k] = arr(v);
-    else if (it["유형"] === "숫자") card["답"][k] = (v === undefined || v === "" ? null : v);
-    else card["답"][k] = v === undefined ? "" : v;
+    if (it["유형"] === "복수") body0["답"][k] = arr(v);
+    else if (it["유형"] === "숫자") body0["답"][k] = (v === undefined || v === "" ? null : v);
+    else body0["답"][k] = v === undefined ? "" : v;
   });
-  return card;
+  return body0;
 }
-function fromCard(c) {
+function fromForm(c) {
   const a = {}; const src = (c && typeof c["답"] === "object" && c["답"]) ? c["답"] : (c || {});
   if (c && c["기본.사업지주소"]) a["기본.사업지주소"] = String(c["기본.사업지주소"]);
   items.forEach((it) => { const k = it["키"]; if (k in src) a[k] = src[k]; });
@@ -150,24 +150,24 @@ function download(name, text, type) {
 /* ───── 실행 ───── */
 let lastPayload = null;
 async function run(payload) {
-  const card = payload || toCard(); lastPayload = card;
+  const body0 = payload || toForm(); lastPayload = body0;
   $("simpleArea").hidden = true; $("modes").hidden = true; $("formArea").hidden = true; $("result").hidden = true; $("busy").hidden = false;
   const t0 = Date.now(), tm = setInterval(() => { $("elapsed").textContent = Math.round((Date.now() - t0) / 1000); }, 500);
   try {
-    const r = await fetch("/api/check", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(card)});
+    const r = await fetch("/api/check", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body0)});
     let d = null; try { d = await r.json(); } catch (e) { /* 아래에서 처리 */ }
     if (!r.ok || !d) throw new Error((d && (d.error || d.message)) || `서버 응답 오류(HTTP ${r.status})`);
     lastResult = d; showResult(d);
   } catch (e) {
     setMode(mode); if (mode === "detail") go(areas.length);
-    showNotice($("notice"), [el("b", {text: "실행하지 못했습니다. "}), String(e.message || e), " — 서버(scripts/serve.py)가 켜져 있는지 확인하세요. 입력 내용은 그대로 남아 있습니다."], true);
+    showNotice($("notice"), [el("b", {text: "실행 실패: "}), String(e.message || e), " (입력은 유지됨. 서버 실행 여부 확인)"], true);
     window.scrollTo(0, 0);
   } finally { clearInterval(tm); $("busy").hidden = true; }
 }
 const SUMMARY_LABEL = {"법령수": "전체 법령", "첫화면_법령": "첫 화면 법령", "해당_법령": "해당", "꼭확인_법령": "꼭 확인", "입력확인_법령": "입력 확인", "공통_법령": "공사 중 공통"};
 function showResult(d) {
-  const s = d.summary || {}, cards = $("cards"); cards.replaceChildren();
-  Object.keys(SUMMARY_LABEL).forEach((k) => { if (s[k] !== undefined && typeof s[k] !== "object") cards.append(el("div", {class: "sc"}, el("b", {text: String(s[k])}), el("span", {text: SUMMARY_LABEL[k]}))); });
+  const s = d.summary || {}, sumcards = $("cards"); sumcards.replaceChildren();
+  Object.keys(SUMMARY_LABEL).forEach((k) => { if (s[k] !== undefined && typeof s[k] !== "object") sumcards.append(el("div", {class: "sc"}, el("b", {text: String(s[k])}), el("span", {text: SUMMARY_LABEL[k]}))); });
   const notes = arr(d.notes || d.안내);
   if (notes.length) showNotice($("rnotes"), notes.map(n => el("div", {text: String(n)}))); else $("rnotes").hidden = true;
   const f = $("frame"); f.srcdoc = d.html || "<p>표시할 결과 HTML이 없습니다. md 저장으로 받아 보세요.</p>";
@@ -181,17 +181,17 @@ function showResult(d) {
 async function init() {
   load();
   $("prev").onclick = () => go(step - 1); $("next").onclick = () => go(step + 1); $("run").onclick = () => run();
-  $("dl").onclick = () => download("사업카드.json", JSON.stringify(toCard(), null, 2), "application/json");
+  $("dl").onclick = () => download("입력값.json", JSON.stringify(toForm(), null, 2), "application/json");
   $("ul").onchange = (e) => { const f = e.target.files[0]; if (!f) return; const r = new FileReader();
-    r.onload = () => { try { fromCard(JSON.parse(r.result)); go(0); } catch (x) { alert("카드 JSON을 읽지 못했습니다: " + x.message); } }; r.readAsText(f); e.target.value = ""; };
-  $("clear").onclick = () => { if (confirm("입력한 내용을 모두 지울까요?")) { answers = {}; step = 0; save(); build(); } };
+    r.onload = () => { try { fromForm(JSON.parse(r.result)); go(0); } catch (x) { alert("입력값 파일 읽기 실패: " + x.message); } }; r.readAsText(f); e.target.value = ""; };
+  $("clear").onclick = () => { if (confirm("입력을 모두 지울까요?")) { answers = {}; step = 0; save(); build(); } };
   $("mdsave").onclick = () => lastResult && download("검토결과.md", lastResult.md || "", "text/markdown");
   $("print").onclick = () => window.print();
   $("back").onclick = () => { $("result").hidden = true; setMode(mode); };
   $("mSimple").onclick = () => setMode("simple"); $("mDetail").onclick = () => setMode("detail");
   $("sRun").onclick = () => run({"간단": simplePayload(), "_옵션": {"행위제한": false}});
   $("detailRun").onclick = () => lastPayload && run({...lastPayload, "_옵션": {"행위제한": true}});
-  ["sAddr", "sBudget", "sArea", "sFloors", "sSite"].forEach(id => $(id).oninput = saveSimple);
+  ["sAddr", "sBudget", "sArea", "sFloors", "sSite", "sLen", "sSiteC"].forEach(id => $(id).oninput = saveSimple);
   mode = localStorage.getItem(LSMODE) || "simple";
   let okSimple = false, okForm = false, err = "";
   try {
@@ -204,11 +204,11 @@ async function init() {
     if (!items.length) throw new Error("빈 양식"); okForm = true;
   } catch (e) { err = err || String(e.message || e); }
   if (!okSimple && !okForm) {
-    showNotice($("notice"), [el("b", {text: "서버에 연결되지 않았습니다. "}), "이 화면은 파일로 직접 열면 동작하지 않습니다. 터미널에서 ", el("code", {text: "python -X utf8 scripts/serve.py"}), " 를 실행하면 브라우저가 자동으로 열립니다(주소 http://127.0.0.1:8765). 서버 없이 쓰려면 ", el("code", {text: "python -X utf8 scripts/check.py 카드.json"}), " 을 쓰세요. (", err, ")"], true);
+    showNotice($("notice"), [el("b", {text: "서버 연결 실패. "}), "파일로 직접 열면 동작하지 않음. 실행: ", el("code", {text: "python -X utf8 scripts/serve.py"}), " (http://127.0.0.1:8765). 서버 없이: ", el("code", {text: "python -X utf8 scripts/check.py 카드.json"}), " (", err, ")"], true);
     return;
   }
   if (okForm) build();
-  if (!okSimple) { mode = "detail"; showNotice($("notice"), ["간단 입력 선택지(/api/simple)를 받지 못해 자세히 모드로 열었습니다. (", err, ")"], false); }
+  if (!okSimple) { mode = "detail"; showNotice($("notice"), ["간편 입력 선택지를 받지 못해 상세 모드로 열림 (", err, ")"], false); }
   if (!okForm) { mode = "simple"; $("mDetail").hidden = true; }
   $("modes").hidden = false; setMode(mode);
 }
@@ -217,23 +217,34 @@ async function init() {
 const LSSIMPLE = "lawcheck.simple.v1", LSMODE = "lawcheck.mode.v1";
 let mode = "simple", simpleOpts = null, simple = {};
 function loadSimple() { try { simple = JSON.parse(localStorage.getItem(LSSIMPLE)) || {}; } catch (e) { simple = {}; } }
-function saveSimple() { simple = {주소: $("sAddr").value, 무엇: simple.무엇 || "", 예산_억원: $("sBudget").value, 연면적_m2: $("sArea").value, 층수: $("sFloors").value, 부지면적_m2: $("sSite").value};
+function saveSimple() { const civ = isCivil(); simple = {주소: $("sAddr").value, 무엇: simple.무엇 || "", 시행자: simple.시행자 || "", 예산_억원: $("sBudget").value, 연면적_m2: $("sArea").value, 층수: $("sFloors").value, 부지면적_m2: civ ? $("sSiteC").value : $("sSite").value, 길이_m: $("sLen").value};
   try { localStorage.setItem(LSSIMPLE, JSON.stringify(simple)); } catch (e) {} }
 function simplePayload() {
-  saveSimple(); const n = (v) => (v === "" || v === undefined ? null : Number(v)), o = {"주소": String(simple.주소 || "").trim(), "무엇": simple.무엇 || ""};
-  [["예산_억원"], ["연면적_m2"], ["층수"], ["부지면적_m2"]].forEach(([k]) => { const v = n(simple[k]); if (v !== null && !isNaN(v)) o[k] = v; });
+  saveSimple(); const n = (v) => (v === "" || v === undefined || v === null ? null : Number(v)), o = {"주소": String(simple.주소 || "").trim(), "무엇": simple.무엇 || ""};
+  ["예산_억원", "연면적_m2", "층수", "부지면적_m2", "길이_m"].forEach((k) => { const v = n(simple[k]); if (v !== null && !isNaN(v)) o[k] = v; });
+  if (simple.시행자) o["시행자"] = simple.시행자;
   return o;
 }
+function isCivil() { const o = ((simpleOpts && simpleOpts["무엇"]) || []).find(x => x.id === simple.무엇); return !!o && o["구분"] === "토목"; }
+function showMore() { const c = isCivil(); $("moreB").hidden = c; $("moreC").hidden = !c; }
 function buildSimple() {
   loadSimple();
   $("sAddr").value = simple.주소 || ""; $("sBudget").value = simple.예산_억원 ?? ""; $("sArea").value = simple.연면적_m2 ?? ""; $("sFloors").value = simple.층수 ?? ""; $("sSite").value = simple.부지면적_m2 ?? "";
+  $("sLen").value = simple.길이_m ?? ""; $("sSiteC").value = simple.부지면적_m2 ?? "";
+  document.querySelectorAll('input[name="owner"]').forEach(r => { r.checked = simple.시행자 === r.value; r.onchange = () => { simple.시행자 = r.value; saveSimple(); }; });
   const w = $("sWhat"); w.replaceChildren();
-  (simpleOpts["무엇"] || []).forEach((o) => {
-    const r = el("input", {type: "radio", name: "what", value: o.id}); r.checked = simple.무엇 === o.id;
-    r.onchange = () => { simple.무엇 = o.id; saveSimple(); };
-    w.append(el("label", {}, r, el("b", {text: o.라벨}), el("small", {text: o.설명 || ""})));
+  const groups = {};
+  (simpleOpts["무엇"] || []).forEach((o) => { (groups[o["묶음"] || "기타"] = groups[o["묶음"] || "기타"] || []).push(o); });
+  Object.keys(groups).forEach((g) => {
+    const box = el("div", {class: "opts what"});
+    groups[g].forEach((o) => {
+      const r = el("input", {type: "radio", name: "what", value: o.id}); r.checked = simple.무엇 === o.id;
+      r.onchange = () => { simple.무엇 = o.id; saveSimple(); showMore(); };
+      box.append(el("label", {}, r, el("b", {text: o.라벨}), el("small", {text: o.설명 || ""})));
+    });
+    w.append(el("h4", {class: "grp", text: g}), box);
   });
-  $("sBasis").textContent = simpleOpts["예산_해석"] ? "추정한 내용은 결과 맨 위에 '이렇게 추정했습니다'로 표시됩니다." : "";
+  showMore();
 }
 function setMode(m) {
   mode = m; try { localStorage.setItem(LSMODE, m); } catch (e) {}

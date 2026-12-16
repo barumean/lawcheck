@@ -40,10 +40,10 @@ def check_card(card):
     ans = card.get("답") if isinstance(card.get("답"), dict) else card
     warn = []
     if not str(card.get("기본.사업지주소", "")).strip():
-        warn.append("기본.사업지주소가 비어 있어 입지 자동조회를 하지 않습니다(입지는 모름 → 관련 법이 '검토 필요')")
+        warn.append("주소 없음 — 입지 조회 생략, 입지 관련 법령은 추가 확인 항목으로 분류")
     for k, label in REQUIRED:
         if not has(ans.get(k)) and not has(card.get(k)):
-            warn.append(f"{k} ({label}) 칸이 비어 있습니다 — 모름으로 처리되어 결과가 늘어납니다")
+            warn.append(f"{label} 미입력 — 모름 처리")
     return warn
 
 
@@ -76,6 +76,29 @@ class SimpleUnavailable(Exception):
     pass
 
 
+def estimate_lines3(card, info):
+    """추정 상자: 3줄 이내(용도 / 규모 / 가정)"""
+    ans = card.get("답") or {}
+    l1 = f"{info.get('무엇', '')}" + (f" → {', '.join(info['용도'])}" if info.get("용도") else "") + f" ({info.get('구분', '')})"
+    sc = info.get("규모") or {}
+    known = [f"{k} {v}".replace("(입력값)", "") for k, v in sc.items() if not any(w in str(v) for w in ("모름", "해당 없음", "추정하지"))]
+    miss = [k for k, v in sc.items() if any(w in str(v) for w in ("모름", "추정하지"))]
+    l2 = "규모: " + (" · ".join(known) if known else "미입력") + (f" / 미입력: {', '.join(miss)}" if miss and known else "")
+    if info.get("구분") == "토목" and not known:
+        l2 = "규모 미입력"
+    ass = []
+    if ans.get("규모.공사비_억원") is not None:
+        ass.append("예산=공사비")
+    if info.get("구분") == "건축":
+        ass.append("신축")
+    if info.get("기본행위"):
+        ass.append(", ".join(str(a).split("(")[0] for a in info["기본행위"]))
+    ass.append("시행자 " + ("공공" if str(ans.get("시행자.구분", "")).startswith("공공") else "민간"))
+    if info.get("단가_상태"):
+        ass.append("㎡당 단가는 임시 가정치")
+    return [l1, l2, "가정: " + ", ".join(x for x in ass if x)]
+
+
 def from_simple(simple):
     """간단 입력 → 전체 카드 + `추정` 블록. 변환은 scripts/estimate.py(idea)의 estimate(simple) → (card, info).
     simple: {"주소","무엇"(또는 "무엇을"),"예산_억원","연면적_m2","층수","부지면적_m2","시행자","사업명"} ('더_알면' 묶음도 풀어서 받는다).
@@ -83,7 +106,7 @@ def from_simple(simple):
     try:
         import estimate
     except ImportError:
-        raise SimpleUnavailable("간단 입력 변환기(scripts/estimate.py)가 아직 준비되지 않았습니다. '자세히' 입력을 쓰거나 잠시 후 다시 시도하세요.")
+        raise SimpleUnavailable("간단 입력 변환기(scripts/estimate.py) 없음. 자세히 입력 사용")
     s = dict(simple)
     if "무엇을" in s and "무엇" not in s:
         s["무엇"] = s.pop("무엇을")
@@ -94,18 +117,11 @@ def from_simple(simple):
     try:
         card, info = estimate.estimate(s)
     except Exception as e:      # 내용은 노출하지 않고 형식만
-        raise SimpleUnavailable(f"간단 입력을 전체 카드로 바꾸지 못했습니다({type(e).__name__}). '무엇' 선택을 확인하세요.")
+        raise SimpleUnavailable(f"간단 입력 변환 실패({type(e).__name__}). '무엇' 선택 확인")
     if not isinstance(card, dict) or not isinstance(info, dict):
-        raise SimpleUnavailable("간단 입력 변환 결과가 올바르지 않습니다.")
-    items = []
-    if info.get("무엇"):
-        items.append({"이름": "무엇을", "값": info["무엇"] + (f" → {', '.join(info['용도'])}" if info.get("용도") else ""), "근거": f"공사 구분 {info.get('구분', '')}"})
-    if info.get("기본행위"):
-        items.append({"이름": "공사에서 하는 행위(기본값)", "값": ", ".join(map(str, info["기본행위"]))})
-    for k, v in (info.get("규모") or {}).items():
-        items.append({"이름": k, "값": v})
+        raise SimpleUnavailable("간단 입력 변환 결과 오류")
     card = dict(card)
-    card["추정"] = {"항목": items, "가정": list(info.get("가정") or []) + ([info["단가_상태"]] if info.get("단가_상태") else [])}
+    card["추정"] = {"항목": [], "가정": estimate_lines3(card, info)}
     return card
 
 
@@ -119,19 +135,19 @@ def process(card, lookup=True, restrictions=True, script=None, log=None):
     for w in notes:
         log("안내: " + w)
     if lookup and str(card.get("기본.사업지주소", "")).strip():
-        log("입지 자동조회 중… (행위제한까지 하면 수십 초 걸릴 수 있습니다)")
+        log("입지 조회 중…")
         res, err = run_lookup(card, restrictions, script or LOOKUP)
         if res is not None:
             card = res
         else:
-            msg = f"조회 실패({err}) — 입지는 모름으로 처리"
+            msg = f"입지 조회 실패({err}) — 입지 미확인 처리"
             notes.append(msg)
             log("안내: " + msg)
             card = dict(card)
             card["입지자동조회"] = {"상태": "조회 실패", "주의": [msg]}
     elif not lookup:
         card = dict(card)
-        card["입지자동조회"] = {"상태": "조회 안 함(--no-lookup)", "주의": []}
+        card["입지자동조회"] = {"상태": "조회 안 함", "주의": []}
     return screen.screen(card), notes
 
 
@@ -165,13 +181,13 @@ def main():
         f.write_text(json.dumps(r, ensure_ascii=False, indent=2), encoding="utf-8")
         written.append(f)
     S = r["요약"]
-    print(f"입지 자동조회: {r['자동조회']['상태']}")
-    print(f"결과: 첫 화면 법령 {S['첫화면_법령']}개 (해당 {S['해당_법령']}, 꼭 확인 {S['꼭확인_법령']}) / 전체 {S['법령수']}개")
+    print(f"입지 조회: {r['자동조회']['상태']}")
+    print(f"결과: 해당·확인 필요 {S['첫화면_법령']}개 법령 (해당 {S['해당_법령']}, 확인 필요 {S['꼭확인_법령']}) / 전체 {S['법령수']}개")
     for f in written:
         print("저장:", f)
         try:
             f.resolve().relative_to(ROOT)
-            print("  주의: 저장소 안에 저장했습니다. 개인 주소 결과라면 커밋하지 마세요.")
+            print("  저장소 안에 저장됨. 개인 주소 결과는 커밋 금지.")
         except ValueError:
             pass
     return 0

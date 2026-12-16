@@ -138,7 +138,7 @@ def compute_derived(I):
     else:
         I.derived("파생.특별시_광역시", "예" if s in METRO else "아니오", f"소재지 {s}")
         I.derived("파생.도", "예" if s in DO else "아니오", f"소재지 {s}")
-    I.derived("파생.대도시권", UNKNOWN, "대도시권 범위(시행령 별표 1)가 laws/ 원문에서 표(이미지)라 자동 판정하지 않음")
+    I.derived("파생.대도시권", UNKNOWN, "대도시권 범위(시행령 별표 1)가 표(이미지)라 자동 판정하지 않음")
     I.derived("파생.도시교통정비지역", UNKNOWN, "시군구별 지정 여부는 자동 판정하지 않음")
 
     kinds = I.get("공사.행위"), I.get("공사.건축행위"), I.get("공사.시설")
@@ -221,6 +221,22 @@ def compute_derived(I):
 
 
 # ---------- 평가 ----------
+def klabel(key):
+    """입력 키 → 사람이 읽는 이름(키 이름 노출 금지): '입지.하천구역' → '하천구역', '규모.연면적_m2' → '연면적'"""
+    name = str(key).split(".", 1)[-1]
+    name = re.sub(r"_(m2|m|억원)$", "", name)
+    return name.replace("_", " ")
+
+
+def match_text(key, vals, src):
+    lab = klabel(key)
+    tag = "(토지이용계획)" if src == "자동조회" and str(key).startswith("입지.") else ""
+    vs = [str(v) for v in vals]
+    if vs == ["예"]:
+        return lab + tag
+    return f"{lab}: {', '.join(vs)}{tag}"
+
+
 def key_state(I, key, values):
     """입력 한 개의 상태: ('match'|'unknown'|'no', 설명)"""
     ans = I.get(key)
@@ -233,17 +249,17 @@ def key_state(I, key, values):
         return "match", ""   # 무조건 걸리는 입력(이유 표시 생략)
     if "*지정됨" in vs:
         if clean - NONE_WORDS:
-            return "match", f"{key}={shown} [{src}]"
-        return ("unknown", f"{key} 모름·미입력") if unknown else ("no", "")
+            return "match", match_text(key, ans, src)
+        return ("unknown", f"{klabel(key)} 미확인") if unknown else ("no", "")
     if "*복수" in vs:
         if len(clean - NONE_WORDS) >= 2:
-            return "match", f"{key}={shown} [{src}]"
-        return ("unknown", f"{key} 모름·미입력") if unknown else ("no", "")
+            return "match", match_text(key, ans, src)
+        return ("unknown", f"{klabel(key)} 미확인") if unknown else ("no", "")
     hit = clean & (vs - {UNKNOWN})
     if hit:
-        return "match", f"{key}={', '.join(sorted(hit))} [{src}]"
+        return "match", match_text(key, sorted(hit), src)
     if unknown:
-        return "unknown", f"{key} 모름·미입력"
+        return "unknown", f"{klabel(key)} 미확인"
     return "no", ""
 
 
@@ -277,13 +293,13 @@ def scale_state(I, crit):
     if crit in (None, [], ""):
         return "none", [], [], False
     if isinstance(crit, str):
-        return "unknown", ["규모 기준이 문장형(원문 확인): " + crit], [], True
+        return "unknown", ["기준: " + crit], [], True
     notes, st, miss = [], [], []
     for r in crit:
         if not isinstance(r, dict):
             continue
         key, op, val = r.get("키"), r.get("비교"), r.get("값")
-        label = r.get("표기") or f"{key} {op} {val}"
+        label = r.get("표기") or f"{klabel(key)} {op} {val}{unit_of(key)}"
         n = I.num(key) if key else None
         rg = I.rng(key) if key else None
         if rg and op is not None and val is not None and key in I.form_keys:
@@ -291,27 +307,27 @@ def scale_state(I, crit):
             u = unit_of(key)
             if cmp_ok(op, lo, v) and cmp_ok(op, hi, v):
                 st.append("met")
-                notes.append(f"추정 범위 {lo:g}~{hi:g}{u}가 모두 {label} 충족")
+                notes.append(f"추정 {lo:g}~{hi:g}{u} → {label} 충족")
             elif not cmp_ok(op, lo, v) and not cmp_ok(op, hi, v):
                 st.append("unmet")
-                notes.append(f"추정 범위 {lo:g}~{hi:g}{u}가 모두 {label} 미충족")
+                notes.append(f"추정 {lo:g}~{hi:g}{u} → {label} 미충족")
             else:
                 st.append("unknown")
-                notes.append(f"추정 범위 {lo:g}~{hi:g}{u}가 기준 {v:g}{u}에 걸림({label}) — 실제 규모 확인")
+                notes.append(f"추정 {lo:g}~{hi:g}{u}, 기준 {v:g}{u}에 걸림({label}) — 규모 확인")
             continue
         if key is None or op is None or val is None or key not in I.form_keys:
             st.append("unknown")
-            notes.append(f"{label} — 입력 칸 없음(원문 확인)")
+            notes.append(f"{label} — 원문 확인")
         elif n is None:
             st.append("unknown")
             miss.append(key)
-            notes.append(f"{label} — {key} 모름·미입력")
+            notes.append(f"{label} — {klabel(key)} 미입력")
         elif cmp_ok(op, n, float(val)):
             st.append("met")
-            notes.append(f"{key}={n:g} → {label} 충족")
+            notes.append(f"{klabel(key)} {n:g}{unit_of(key)} → {label} 충족")
         else:
             st.append("unmet")
-            notes.append(f"{key}={n:g} → {label} 미충족")
+            notes.append(f"{klabel(key)} {n:g}{unit_of(key)} → {label} 미충족")
     if not st:
         return "unknown", [], [], True
     if "met" in st:
@@ -359,14 +375,14 @@ def eval_condition(I, item, c):
         verify += [n for n in notes] or ["규모 기준을 원문에서 확인"]
     auto_extract = ("규모 확인" in " ".join(item.get("확인사항") or [])) and bool(c.get("규모기준")) and sc in ("met", "unknown")
     if auto_extract:
-        verify.append("규모 기준이 자동 추출본(사람 검수 전)이라 원문 확인")
+        verify.append("규모 기준 원문 확인")
 
     sure = (r_in == "match" and r_act in (None, "match") and sc in ("none", "met") and not auto_extract)
     if sure:
         return "해당", why, [], []
     reasons = list(why)
     if r_in == "unknown" or r_act == "unknown" or miss:
-        reasons.append("입력 모름·미입력: " + ", ".join(sorted(set(unk))))
+        reasons.append("미확인: " + ", ".join(dict.fromkeys(klabel(k) for k in sorted(set(unk)))))
     return "검토 필요", reasons, sorted(set(unk)), verify
 
 
@@ -624,47 +640,108 @@ def cut(s, n):
     return s if len(s) <= n else s[:n - 1] + "…"
 
 
+def scrub(t):
+    """내부 파일·용어 노출 제거(laws/ 경로, zone-map, factors)"""
+    t = re.sub(r"\s*\([^()]*(?:zone-map|laws/|factors)[^()]*\)", "", str(t))
+    t = re.sub(r"\s*[—-]\s*[^;/]*(?:laws/|factors)[^;/]*", "", t)
+    return t.strip()
+
+
+def art_head(x):
+    """조문 문자열의 첫 조항(같은 법령·조문 묶기 기준): '제4조제1항, 같은 법 시행령 …' → '제4조제1항'"""
+    return str(x).split(",")[0].strip()
+
+
+def merge_rows(rs):
+    """같은 법령·같은 조문(첫 조항)·같은 인허가는 한 줄로 묶는다(사유·확인사항 합침)"""
+    out = {}
+    for r in sorted(rs, key=lambda r: (r["법령"], r["조문"])):
+        k = (r["법령"], art_head(r["조문"]), tuple(r["인허가"]))
+        if k not in out:
+            out[k] = {**r, "조문": art_head(r["조문"]), "이유": list(r["이유"]), "확인사항": list(r["확인사항"]),
+                      "요건확인": list(r["요건확인"]), "제외·예외": list(r["제외·예외"]), "의제": list(r["의제"]), "종류": list(r["종류"])}
+        else:
+            m = out[k]
+            for f in ("이유", "확인사항", "요건확인", "제외·예외", "의제", "종류"):
+                m[f] += [v for v in r[f] if v not in m[f]]
+    return list(out.values())
+
+
+def group_lines(g):
+    """3번 묶음의 법령 목록(같은 법령·인허가·조문 중복 제거)"""
+    seen, out = set(), []
+    for x in sorted(g["항목"], key=lambda x: (x["법령"], x["조문"])):
+        t = (x["법령"], art_head(x["조문"]), "·".join(x["인허가"]))
+        if t not in seen:
+            seen.add(t)
+            out.append(t)
+    return out
+
+
+def deemed_text(r):
+    """의제 표시: '건축허가 시 의제 가능'"""
+    out = []
+    for x in r["의제"][:2]:
+        m = re.search(r"\(([^()]+)\)\s*$", x)
+        out.append((m.group(1) if m else x) + " 시 의제 가능")
+    return "; ".join(out)
+
+
+def row_cells(r):
+    why = "; ".join(dict.fromkeys(r["이유"])) or "-"
+    ver = [v for v in dict.fromkeys(r["요건확인"]) if not (v == "규모 기준 원문 확인" and any("규모 확인" in c for c in r["확인사항"]))]
+    chk = "; ".join(r["확인사항"]) + ("; " if r["확인사항"] and ver else "") + "; ".join(ver)
+    if r["제외·예외"]:
+        chk += (" / " if chk else "") + "예외: " + "; ".join(r["제외·예외"])
+    return scrub(why), scrub(chk), deemed_text(r)
+
+
 def law_table(rs, with_reason=True):
     """법령 기준으로 묶은 표(법령명은 첫 줄에만)"""
-    o = ["| 법령 | 인허가 | 조문 | " + ("걸린 이유 | " if with_reason else "") + "확인사항 | 의제 |",
+    o = ["| 법령 | 인허가 | 조문 | " + ("사유 | " if with_reason else "") + "확인사항 | 비고 |",
          "|---|---|---|" + ("---|" if with_reason else "") + "---|---|"]
     prev = None
-    for r in sorted(rs, key=lambda r: (r["법령"], r["조문"])):
-        why = "; ".join(dict.fromkeys(r["이유"])) or "-"
-        chk = "; ".join(r["확인사항"]) + ("; " if r["확인사항"] and r["요건확인"] else "") + "; ".join(dict.fromkeys(r["요건확인"]))
-        if r["제외·예외"]:
-            chk += (" / " if chk else "") + "예외: " + "; ".join(r["제외·예외"])
-        dm = ("‘" + "’, ‘".join(r["의제"][:2]) + "’ 허가를 받으면 갈음될 수 있음") if r["의제"] else ""
+    for r in merge_rows(rs):
+        why, chk, dm = row_cells(r)
         o.append(f"| {esc(r['법령']) if r['법령'] != prev else ''} | {esc('·'.join(r['인허가']))}({esc('·'.join(r['종류']))}) | "
                  f"{esc(cut(r['조문'], 40))} | " + (f"{esc(cut(why, 220))} | " if with_reason else "") + f"{esc(cut(chk, 220))} | {esc(dm)} |")
         prev = r["법령"]
     return o
 
 
+def head_lines(r):
+    """상단 공통 정보(md·HTML 공통): 사업지/공사 구분/입지 상태, 추정(3줄), 입지 미확인 한 줄, 조회 주의"""
+    A = r["자동조회"]
+    meta = ([f"사업지 {r['주소']}"] if r["주소"] else []) + [f"공사 구분 {r['공사구분']}"]
+    st = A["상태"].split(" — ")[0] if A["상태"] else ""
+    meta.append(f"입지 조회 {st}" + (f"(미확인 {A['모름']}항목)" if A["모름"] and not A["입지모름_경고"] else ""))
+    warn = "입지 미확인 — 입지로 걸리는 법령은 3번에 포함. 토지이음 토지이용계획확인서로 확인 필요." if A["입지모름_경고"] else ""
+    return meta, (r.get("추정") or [])[:3], warn, list(dict.fromkeys(("토지이음 토지이용계획확인서와 대조 필요. 조회에 없는 지역·지구는 '아니오'로 처리됨." if "자동 조회 값" in x else scrub(x)) for x in A["주의"]))[:2]
+
+
+def summary_rows(S):
+    return [("1. 해당", S["해당_법령"], S["해당_항목"], "허가·신고·평가 대상"),
+            ("2. 확인 필요", S["꼭확인_법령"], S["꼭확인_항목"], "규모·요건을 원문으로 확인"),
+            ("3. 추가 확인 시 판정", S["입력확인_법령"], S["입력확인_항목"], "모르는 항목 확인 후 판정"),
+            ("4. 공통 의무", S["공통_법령"], S["공통_항목"], "폐기물·비산먼지·소음·산안·건설기술 등")]
+
+
 def render_lookup_detail(A):
-    """입지 조회 상세: 미매핑·정보성·행위제한·호출. 조회된 값이 없으면 빈 목록"""
-    if not (A["공급자"] or A["호출"] or A["미매핑_지역지구"] or A["정보성_지역지구"] or A["행위제한"] is not None):
+    """입지 조회 상세: 미지정 지역지구·참고·행위제한"""
+    if not (A["미매핑_지역지구"] or A["정보성_지역지구"] or A["행위제한"] is not None):
         return []
     o = ["## 입지 조회 상세", ""]
-    if A["공급자"]:
-        o.append("- 공급자: " + " / ".join(f"{k}: {v}" for k, v in A["공급자"].items()))
-    if A["호출"]:
-        o.append("- 호출: " + ", ".join(f"{k} {v}" for k, v in A["호출"].items()))
-    if A["공급자"] or A["호출"]:
-        o.append("")
     if A["미매핑_지역지구"]:
-        o += ["### 미매핑 지역·지구 (우리 입력 키에 없음 — 별도 확인)", "", "조회된 지역·지구인데 걸리는 법을 정하지 못한 것입니다. 토지이음에서 근거 법령을 확인하세요.", "",
-              "| 이름 | 코드 | 저촉여부 |", "|---|---|---|"]
+        o += ["### 기타 지역·지구 (근거 법령 별도 확인)", "", "| 이름 | 코드 | 저촉여부 |", "|---|---|---|"]
         o += [f"| {esc(x.get('이름',''))} | {esc(x.get('코드',''))} | {esc(x.get('저촉여부',''))} |" for x in A["미매핑_지역지구"]]
         o.append("")
     if A["정보성_지역지구"]:
-        o += ["### 참고 지역·지구 (이미 걸린 법으로 갈음되거나 해당 사업만 관련)", "", "| 지역지구 | 설명 | 근거 |", "|---|---|---|"]
-        o += [f"| {esc(x.get('이름',''))} | {esc(x.get('설명',''))} | {esc(cut(x.get('근거',''), 160))} |" for x in A["정보성_지역지구"]]
+        o += ["### 참고 지역·지구", "", "| 지역지구 | 설명 | 근거 |", "|---|---|---|"]
+        o += [f"| {esc(x.get('이름',''))} | {esc(x.get('설명',''))} | {esc(cut(scrub(x.get('근거','')), 160))} |" for x in A["정보성_지역지구"]]
         o.append("")
     H = A["행위제한"]
     if H is not None:
-        o += ["### 행위제한 — 이 땅의 지역·지구에서 이 용도로 짓는 것", "",
-              "토지이용규제 행위제한정보 API 결과입니다(참고용). 행위명이 건축법 시행령 별표의 세부 용도 단위라, **조회되지 않았다고 해서 불가·허용을 뜻하지 않습니다.**", ""]
+        o += ["### 행위제한", "", "미조회 항목은 불가·허용이 아니라 토지이음에서 확인 필요.", ""]
         if H["조회된_규정"]:
             o += ["| 지역지구 | 용도(행위명) | 가능여부 | 조건 | 근거 |", "|---|---|---|---|---|"]
             for f in sorted(H["조회된_규정"], key=lambda f: (f["지역지구"], f["용도"], f["행위명"])):
@@ -675,13 +752,11 @@ def render_lookup_detail(A):
             for f in H["조회된_규정"]:
                 seen[(f["지역지구"], f["용도"], f["행위명"])].add(f["가능여부"])
             if any(len(v) > 1 for v in seen.values()):
-                o += ["같은 지역지구·용도에 `가능`과 `금지`가 함께 나오면 건축법 시행령 별표 1의 호·목별 결과가 섞인 것입니다. 근거 조항(호·목)을 보고 어느 용도 분류에 해당하는지 확인하세요.", ""]
-        else:
-            o += ["조회된 규정이 없습니다.", ""]
+                o += ["가능·금지가 함께 나오면 호·목별 결과가 섞인 것. 근거 조항으로 용도 분류 확인.", ""]
         for u, zs in H["조회되지_않음"].items():
-            o.append(f"- **조회되지 않음 — 토지이음에서 확인** ({esc(u)}): " + ", ".join(esc(z) for z in zs))
+            o.append(f"- 미조회, 토지이음 확인 ({esc(u)}): " + ", ".join(esc(z) for z in zs))
         if H["실패"]:
-            o.append(f"- 조회 실패 {len(H['실패'])}건(호출 제한·오류 — 다시 실행): " + ", ".join(esc(f"{x['지역지구']}·{x['행위명']}") for x in H["실패"][:10]))
+            o.append(f"- 조회 실패 {len(H['실패'])}건, 재실행 필요: " + ", ".join(esc(f"{x['지역지구']}·{x['행위명']}") for x in H["실패"][:10]))
         for x in H["기타"]:
             o.append(f"- {esc(x['용도'] or '-')} {esc(x['지역지구'])}: {esc(x['상태'])}")
         o.append("")
@@ -689,99 +764,59 @@ def render_lookup_detail(A):
 
 
 def render_md(r):
-    S = r["요약"]
-    items = r["항목"]
-    o = [f"# 스크리닝 결과 — {r['사업명'] or '(사업명 없음)'}", ""]
-    if r["주소"]:
-        o.append(f"- 사업지: {r['주소']}")
-    if r.get("추정"):
-        o += ["", "> **이렇게 추정했습니다** (입력하지 않은 값 — 실제와 다르면 자세히 입력해 다시 실행)"] + [f"> - {x}" for x in r["추정"]] + [""]
-    A = r["자동조회"]
-    o += [f"- 공사 구분: {r['공사구분']}",
-          f"- **입지 자동조회: {A['상태']}** — 입지 키 {A['자동조회_키수']}개 중 값 {A['값있음']}개, 모름 {A['모름']}개"
-          + (f" (조회 대상이 아닌 키 {len(A['조회불가_키'])}개는 항상 모름)" if A["조회불가_키"] else "")]
-    if A["입지모름_경고"]:
-        o.append("- ⚠ **입지를 확인하지 못했습니다.** 용도지역·하천·산지·농지·문화유산 등 입지로 걸리는 법은 모두 3번 '입력을 확인하면 풀리는 것'에 모름 상태로 모여 있습니다. 토지이용계획확인서(토지이음)로 직접 확인하거나 주소 자동조회를 다시 실행하세요.")
-    elif A["모름"]:
-        o.append(f"- 값이 비어 있는 입지 키 {A['모름']}개는 3번에서 확인할 수 있습니다.")
-    o += [f"- {x}" for x in A["주의"]]
-    if A["공급자"] or A["호출"] or A["미매핑_지역지구"] or A["행위제한"] is not None:
-        sup = " / ".join(f"{k} {v}" for k, v in A["공급자"].items())
-        bits = ([f"공급자 {sup}"] if sup else []) + ([f"미매핑 지역·지구 {len(A['미매핑_지역지구'])}건"] if A["미매핑_지역지구"] else [])
-        if A["행위제한"] is not None:
-            bits.append(f"행위제한 규정 {len(A['행위제한']['조회된_규정'])}건 조회")
-        o.append("- 입지 조회 상세: " + ", ".join(bits) + " → 맨 아래 **입지 조회 상세** 절")
-    o += [
-          "- 걸릴 수 있는 법을 **빠짐없이 짚는** 스크리닝이며 대상 여부를 단정하지 않는다. 근거 조문·시행령은 원문으로 확인할 것.", "",
-          "## 한눈에", "",
-          "| 구분 | 법령 | 항목 | 읽는 방법 |", "|---|---|---|---|",
-          f"| **1. 해당** | {S['해당_법령']} | {S['해당_항목']} | 입력한 사업 내용으로 걸리는 것 — 받아야 할 허가·신고·평가 |",
-          f"| **2. 꼭 확인할 것** | {S['꼭확인_법령']} | {S['꼭확인_항목']} | 입력은 갖췄고 규모·요건만 원문으로 확인하면 되는 것 |",
-          f"| 3. 입력을 확인하면 풀리는 것 | {S['입력확인_법령']} | {S['입력확인_항목']} | 모르는 칸 {S['입력확인_칸수']}개를 확인하면 해당 여부가 정해짐(맨 아래 접힘) |",
-          f"| 4. 공사 중 공통 의무 | {S['공통_법령']} | {S['공통_항목']} | 폐기물·비산먼지·소음·산안·건설기술 등 — 한 묶음(접힘) |", "",
-          f"- **첫 화면에서 볼 법령: {S['첫화면_법령']}개** (1+2). 규모 기준에 못 미쳐 뺀 항목 {S['규모미달_제외_항목']}건, 의제로 갈음될 수 있어 표시한 항목 {S['의제표시_항목']}건", ""]
-
+    S, items = r["요약"], r["항목"]
+    meta, est, warn, notes = head_lines(r)
+    o = [f"# 인허가 검토 대상 — {r['사업명'] or r['주소'] or '(사업명 없음)'}", "", " · ".join(meta), ""]
+    if est:
+        o += ["> **추정값**"] + [f"> - {x}" for x in est] + [""]
+    if warn:
+        o += [f"**{warn}**", ""]
+    o += ["| 구분 | 법령 | 항목 | 내용 |", "|---|---|---|---|"]
+    o += [f"| {a} | {b} | {c} | {d} |" for a, b, c, d in summary_rows(S)]
+    o += ["", f"1+2 합계 {S['첫화면_법령']}개 법령. 규모 미달 제외 {S['규모미달_제외_항목']}건.", ""]
     hit = [x for x in items if x["구분"] == "해당"]
-    o += ["## 1. 해당 — 받아야 할 것", ""]
-    o += law_table(hit) if hit else ["없음"]
-    o.append("")
-
+    o += ["## 1. 해당", ""] + (law_table(hit) if hit else ["없음"]) + [""]
     chk = [x for x in items if x["구분"] == "꼭확인"]
-    o += ["## 2. 꼭 확인할 것", "", "입력한 내용으로는 걸릴 수 있으나 규모·요건을 원문으로 확인해야 한다.", ""]
-    o += law_table(chk) if chk else ["없음"]
-    o.append("")
-
-    o += ["## 3. 입력을 확인하면 풀리는 것", "",
-          "칸마다 확인 한 번으로 아래 법령이 걸리는지 정해진다. 확인 결과가 `아니오`면 그 법은 사라지고, `예`면 1번으로 올라간다.", ""]
+    o += ["## 2. 확인 필요", ""] + (law_table(chk) if chk else ["없음"]) + [""]
+    o += ["## 3. 추가 확인 시 판정", "", "항목별 확인 결과가 '예'면 1번으로 이동, '아니오'면 제외.", ""]
     for g in r["입력확인_묶음"]:
-        laws = sorted({x["법령"] for x in g["항목"]})
-        o += [f"<details><summary><b>{esc(g['질문'])}</b> (<code>{g['키']}</code>) → {g['법령수']}개 법령 · {len(g['항목'])}건"
-              f"{' · 확인처: ' + esc(g['확인처']) if g['확인처'] else ''}</summary>", ""]
-        o += [f"- {esc(x['법령'])} {esc(cut(x['조문'], 30))} — {esc('·'.join(x['인허가']))}" for x in sorted(g["항목"], key=lambda x: (x["법령"], x["조문"]))]
+        o += [f"<details><summary><b>{esc(g['질문'])}</b> — {g['법령수']}개 법령 · {len(g['항목'])}건"
+              f"{' · 확인처 ' + esc(g['확인처']) if g['확인처'] else ''}</summary>", ""]
+        o += [f"- {esc(a)} {esc(b)} — {esc(c)}" for a, b, c in group_lines(g)]
         o += ["", "</details>", ""]
     if not r["입력확인_묶음"]:
         o += ["없음", ""]
-
     com = [x for x in items if x["구분"] == "공통"]
-    o += [f"## 4. 공사 중 공통 의무 ({S['공통_법령']}개 법령 · {S['공통_항목']}건)", "",
-          "<details><summary>펼쳐 보기</summary>", ""]
-    o += law_table(com) if com else ["없음"]
-    o += ["", "</details>", ""]
-
+    o += [f"## 4. 공통 의무 ({S['공통_법령']}개 법령 · {S['공통_항목']}건)", "", "<details><summary>펼치기</summary>", ""]
+    o += (law_table(com) if com else ["없음"]) + ["", "</details>", ""]
     if r["제외"]:
-        o += [f"## 5. 규모 기준에 못 미쳐 뺀 항목 ({S['규모미달_제외_항목']}건)", "",
-              "<details><summary>펼쳐 보기 — 규모 입력이 틀렸거나 합산·분할 규정이 있으면 다시 확인할 것</summary>", "",
-              "| 법령 | 인허가 | 조문 | 이유 |", "|---|---|---|---|"]
+        o += [f"## 5. 규모 미달 제외 ({S['규모미달_제외_항목']}건)", "", "<details><summary>펼치기 — 규모 입력 오류·합산 규정 시 재확인</summary>", "",
+              "| 법령 | 인허가 | 조문 | 사유 |", "|---|---|---|---|"]
         for e in sorted(r["제외"], key=lambda e: (e["법령"], e["조문"])):
             o.append(f"| {esc(e['법령'])} | {esc('·'.join(e['인허가']))} | {esc(cut(e['조문'], 60))} | {esc(cut('; '.join(e['이유']), 180))} |")
         o += ["", "</details>", ""]
     o += render_lookup_detail(r["자동조회"])
-    if r["양식에_없는_키"]:
-        o += ["## 주의", "", "양식에 없는 입력 키(무시됨): " + ", ".join(f"`{k}`" for k in r["양식에_없는_키"]), ""]
+    if notes:
+        o += ["## 주의", ""] + [f"- {x}" for x in notes] + [""]
     return "\n".join(o)
 
 
 # ---------- HTML 출력 (외부 CDN·스크립트 없음, 접기는 <details>) ----------
 HTML_CSS = """
-.lc-result{font-family:"Malgun Gothic","Apple SD Gothic Neo",sans-serif;color:#1f2933;line-height:1.55;font-size:15px}
-.lc-result h1{font-size:1.35em;margin:.2em 0 .6em}.lc-result h2{font-size:1.15em;margin:1.4em 0 .5em;padding-bottom:.25em;border-bottom:2px solid #d9e2ec}
-.lc-result h3{font-size:1.02em;margin:1em 0 .4em}
+.lc-result{font-family:"Malgun Gothic","Apple SD Gothic Neo",sans-serif;color:#1f2933;line-height:1.5;font-size:15px}
+.lc-result h1{font-size:1.3em;margin:.2em 0 .4em}.lc-result h2{font-size:1.1em;margin:1.3em 0 .4em;padding-bottom:.2em;border-bottom:2px solid #d9e2ec}
+.lc-result h3{font-size:1em;margin:1em 0 .4em}
 .lc-result table{border-collapse:collapse;width:100%;margin:.4em 0 1em;font-size:.92em}
 .lc-result th,.lc-result td{border:1px solid #d9e2ec;padding:.4em .55em;vertical-align:top;text-align:left}
 .lc-result th{background:#f0f4f8;white-space:nowrap}
 .lc-result td.law{font-weight:600;white-space:nowrap}
-.lc-result .cards{display:flex;flex-wrap:wrap;gap:.6em;margin:.6em 0 1em}
-.lc-result .card{flex:1 1 150px;border:1px solid #d9e2ec;border-radius:8px;padding:.6em .8em;background:#fff}
-.lc-result .card b{display:block;font-size:1.7em;line-height:1.1}
-.lc-result .card.hit{border-color:#2b6cb0;background:#ebf4ff}.lc-result .card.chk{border-color:#b7791f;background:#fffaf0}
-.lc-result .warn{border:1px solid #e53e3e;background:#fff5f5;color:#9b2c2c;border-radius:6px;padding:.6em .8em;margin:.6em 0}
-.lc-result .note{border:1px solid #d9e2ec;background:#f7fafc;border-radius:6px;padding:.5em .8em;margin:.5em 0;font-size:.92em}
+.lc-result td.n{text-align:right}
+.lc-result .warn{border:1px solid #c53030;background:#fff5f5;color:#9b2c2c;border-radius:6px;padding:.5em .8em;margin:.6em 0}
+.lc-result .note{border:1px solid #d9e2ec;background:#f7fafc;border-radius:6px;padding:.4em .8em;margin:.5em 0;font-size:.92em}
+.lc-result .est{border-color:#2b6cb0;background:#ebf4ff}
 .lc-result details{border:1px solid #d9e2ec;border-radius:6px;margin:.5em 0;padding:.3em .7em;background:#fcfdfe}
 .lc-result details>summary{cursor:pointer;font-weight:600;padding:.2em 0}
-.lc-result ul{margin:.3em 0 .6em 1.2em;padding:0}
-.lc-result .est{border-color:#2b6cb0;background:#ebf4ff}
-.lc-result .tag{display:inline-block;border-radius:4px;padding:0 .4em;font-size:.85em;margin-right:.3em}
-.lc-result .tag.hit{background:#bee3f8}.lc-result .tag.chk{background:#feebc8}
+.lc-result ul{margin:.3em 0 .5em 1.2em;padding:0}
 .lc-result .small{color:#52606d;font-size:.9em}
 @media print{.lc-result details{border:none}.lc-result details>summary{display:none}}
 """
@@ -792,14 +827,10 @@ def _h(x):
 
 
 def _html_law_table(rs):
-    rows = ["<table><thead><tr><th>법령</th><th>인허가</th><th>조문</th><th>걸린 이유</th><th>확인사항</th><th>의제</th></tr></thead><tbody>"]
+    rows = ["<table><thead><tr><th>법령</th><th>인허가</th><th>조문</th><th>사유</th><th>확인사항</th><th>비고</th></tr></thead><tbody>"]
     prev = None
-    for r in sorted(rs, key=lambda r: (r["법령"], r["조문"])):
-        why = "; ".join(dict.fromkeys(r["이유"])) or "-"
-        chk = "; ".join(r["확인사항"]) + ("; " if r["확인사항"] and r["요건확인"] else "") + "; ".join(dict.fromkeys(r["요건확인"]))
-        if r["제외·예외"]:
-            chk += (" / " if chk else "") + "예외: " + "; ".join(r["제외·예외"])
-        dm = ("‘" + "’, ‘".join(r["의제"][:2]) + "’ 허가를 받으면 갈음될 수 있음") if r["의제"] else ""
+    for r in merge_rows(rs):
+        why, chk, dm = row_cells(r)
         rows.append("<tr><td class=law>%s</td><td>%s(%s)</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (
             _h(r["법령"]) if r["법령"] != prev else "", _h("·".join(r["인허가"])), _h("·".join(r["종류"])), _h(cut(r["조문"], 60)),
             _h(cut(why, 300)), _h(cut(chk, 400)), _h(dm)))
@@ -811,84 +842,59 @@ def _html_law_table(rs):
 def render_html(r, standalone=False):
     """결과를 HTML로. 기본은 화면에 끼워 넣는 조각(<style> 포함), standalone=True면 저장·인쇄용 전체 문서."""
     S, A, items = r["요약"], r["자동조회"], r["항목"]
-    o = ['<div class="lc-result"><style>%s</style>' % HTML_CSS, "<h1>스크리닝 결과 — %s</h1>" % _h(r["사업명"] or "(사업명 없음)")]
-    meta = []
-    if r["주소"]:
-        meta.append("사업지: " + _h(r["주소"]))
-    meta.append("공사 구분: " + _h(r["공사구분"]))
-    o.append('<p class="small">%s</p>' % " · ".join(meta))
-    if r.get("추정"):
-        o.append('<div class="note est"><b>이렇게 추정했습니다</b> <span class=small>(입력하지 않은 값 — 실제와 다르면 자세히 입력해 다시 실행)</span><ul>%s</ul></div>' % "".join("<li>%s</li>" % _h(x) for x in r["추정"]))
-    st = "<b>입지 자동조회: %s</b> — 입지 키 %d개 중 값 %d개, 모름 %d개" % (_h(A["상태"]), A["자동조회_키수"], A["값있음"], A["모름"])
-    if A["조회불가_키"]:
-        st += " (조회 대상이 아닌 키 %d개는 항상 모름)" % len(A["조회불가_키"])
-    o.append('<div class="note">%s</div>' % st)
-    if A["입지모름_경고"]:
-        o.append('<div class="warn">⚠ <b>입지를 확인하지 못했습니다.</b> 용도지역·하천·산지·농지·문화유산 등 입지로 걸리는 법은 모두 3번 ‘입력을 확인하면 풀리는 것’에 모름 상태로 모여 있습니다. 토지이용계획확인서(토지이음)로 직접 확인하거나 주소 자동조회를 다시 실행하세요.</div>')
-    for x in A["주의"]:
-        o.append('<div class="note">%s</div>' % _h(x))
-    o.append('<p class="small">걸릴 수 있는 법을 <b>빠짐없이 짚는</b> 스크리닝이며 대상 여부를 단정하지 않습니다. 근거 조문·시행령은 원문으로 확인하세요.</p>')
-    o.append('<div class="cards">'
-             '<div class="card hit"><b>%d</b>해당 — 받아야 할 것<span class=small><br>법령 %d개 · 항목 %d건</span></div>'
-             '<div class="card chk"><b>%d</b>꼭 확인할 것<span class=small><br>법령 %d개 · 항목 %d건</span></div>'
-             '<div class="card"><b>%d</b>입력 확인으로 풀리는 것<span class=small><br>법령 %d개 · 칸 %d개</span></div>'
-             '<div class="card"><b>%d</b>공사 중 공통 의무<span class=small><br>법령 %d개 · 항목 %d건</span></div></div>' % (
-                 S["해당_법령"], S["해당_법령"], S["해당_항목"], S["꼭확인_법령"], S["꼭확인_법령"], S["꼭확인_항목"],
-                 S["입력확인_법령"], S["입력확인_법령"], S["입력확인_칸수"], S["공통_법령"], S["공통_법령"], S["공통_항목"]))
-    o.append('<p><b>첫 화면에서 볼 법령: %d개</b> (1+2). 규모 기준에 못 미쳐 뺀 항목 %d건, 의제로 갈음될 수 있어 표시한 항목 %d건</p>' % (
-        S["첫화면_법령"], S["규모미달_제외_항목"], S["의제표시_항목"]))
-
+    meta, est, warn, notes = head_lines(r)
+    o = ['<div class="lc-result"><style>%s</style>' % HTML_CSS, "<h1>인허가 검토 대상 — %s</h1>" % _h(r["사업명"] or r["주소"] or "(사업명 없음)"),
+         '<p class="small">%s</p>' % _h(" · ".join(meta))]
+    if est:
+        o.append('<div class="note est"><b>추정값</b><ul>%s</ul></div>' % "".join("<li>%s</li>" % _h(x) for x in est))
+    if warn:
+        o.append('<div class="warn"><b>%s</b></div>' % _h(warn))
+    o.append("<table><thead><tr><th>구분</th><th>법령</th><th>항목</th><th>내용</th></tr></thead><tbody>%s</tbody></table>" % "".join(
+        "<tr><td>%s</td><td class=n>%d</td><td class=n>%d</td><td>%s</td></tr>" % (_h(a), b, c, _h(d)) for a, b, c, d in summary_rows(S)))
+    o.append('<p class="small">1+2 합계 %d개 법령. 규모 미달 제외 %d건.</p>' % (S["첫화면_법령"], S["규모미달_제외_항목"]))
     hit = [x for x in items if x["구분"] == "해당"]
-    o.append("<h2>1. 해당 — 받아야 할 것</h2>" + (_html_law_table(hit) if hit else "<p>없음</p>"))
+    o.append("<h2>1. 해당</h2>" + (_html_law_table(hit) if hit else "<p>없음</p>"))
     chk = [x for x in items if x["구분"] == "꼭확인"]
-    o.append("<h2>2. 꼭 확인할 것</h2><p class=small>입력한 내용으로는 걸릴 수 있으나 규모·요건을 원문으로 확인해야 합니다.</p>" + (_html_law_table(chk) if chk else "<p>없음</p>"))
-
-    o.append("<h2>3. 입력을 확인하면 풀리는 것</h2><p class=small>칸마다 확인 한 번으로 아래 법령이 걸리는지 정해집니다. 확인 결과가 ‘아니오’면 그 법은 사라지고 ‘예’면 1번으로 올라갑니다.</p>")
+    o.append("<h2>2. 확인 필요</h2>" + (_html_law_table(chk) if chk else "<p>없음</p>"))
+    o.append("<h2>3. 추가 확인 시 판정</h2><p class=small>항목별 확인 결과가 ‘예’면 1번으로 이동, ‘아니오’면 제외.</p>")
     for g in r["입력확인_묶음"]:
-        o.append("<details><summary>%s <span class=small>(%s) → %d개 법령 · %d건%s</span></summary><ul>%s</ul></details>" % (
-            _h(g["질문"]), _h(g["키"]), g["법령수"], len(g["항목"]), (" · 확인처: " + _h(g["확인처"])) if g["확인처"] else "",
-            "".join("<li>%s %s — %s</li>" % (_h(x["법령"]), _h(cut(x["조문"], 40)), _h("·".join(x["인허가"]))) for x in sorted(g["항목"], key=lambda x: (x["법령"], x["조문"])))))
+        o.append("<details><summary>%s <span class=small>— %d개 법령 · %d건%s</span></summary><ul>%s</ul></details>" % (
+            _h(g["질문"]), g["법령수"], len(g["항목"]), (" · 확인처 " + _h(g["확인처"])) if g["확인처"] else "",
+            "".join("<li>%s %s — %s</li>" % (_h(a), _h(b), _h(c)) for a, b, c in group_lines(g))))
     if not r["입력확인_묶음"]:
         o.append("<p>없음</p>")
-
     com = [x for x in items if x["구분"] == "공통"]
-    o.append("<h2>4. 공사 중 공통 의무 (%d개 법령 · %d건)</h2><details><summary>펼쳐 보기</summary>%s</details>" % (
+    o.append("<h2>4. 공통 의무 (%d개 법령 · %d건)</h2><details><summary>펼치기</summary>%s</details>" % (
         S["공통_법령"], S["공통_항목"], _html_law_table(com) if com else "<p>없음</p>"))
     if r["제외"]:
         rows = "".join("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (_h(e["법령"]), _h("·".join(e["인허가"])), _h(cut(e["조문"], 60)), _h(cut("; ".join(e["이유"]), 200)))
                        for e in sorted(r["제외"], key=lambda e: (e["법령"], e["조문"])))
-        o.append("<h2>5. 규모 기준에 못 미쳐 뺀 항목 (%d건)</h2><details><summary>펼쳐 보기 — 규모 입력이 틀렸거나 합산·분할 규정이 있으면 다시 확인하세요</summary>"
-                 "<table><thead><tr><th>법령</th><th>인허가</th><th>조문</th><th>이유</th></tr></thead><tbody>%s</tbody></table></details>" % (S["규모미달_제외_항목"], rows))
+        o.append("<h2>5. 규모 미달 제외 (%d건)</h2><details><summary>펼치기 — 규모 입력 오류·합산 규정 시 재확인</summary>"
+                 "<table><thead><tr><th>법령</th><th>인허가</th><th>조문</th><th>사유</th></tr></thead><tbody>%s</tbody></table></details>" % (S["규모미달_제외_항목"], rows))
     o.append(_html_lookup_detail(A))
-    if r["양식에_없는_키"]:
-        o.append("<h2>주의</h2><p>양식에 없는 입력 키(무시됨): %s</p>" % ", ".join("<code>%s</code>" % _h(k) for k in r["양식에_없는_키"]))
+    if notes:
+        o.append("<h2>주의</h2><ul>%s</ul>" % "".join("<li>%s</li>" % _h(x) for x in notes))
     o.append("</div>")
     body = "".join(o)
     if not standalone:
         return body
     return ('<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-            "<title>스크리닝 결과</title><style>body{max-width:1100px;margin:1.5em auto;padding:0 1em}</style></head><body>" + body + "</body></html>")
+            "<title>인허가 검토 대상</title><style>body{max-width:1100px;margin:1.5em auto;padding:0 1em}</style></head><body>" + body + "</body></html>")
 
 
 def _html_lookup_detail(A):
-    if not (A["공급자"] or A["호출"] or A["미매핑_지역지구"] or A["정보성_지역지구"] or A["행위제한"] is not None):
+    if not (A["미매핑_지역지구"] or A["정보성_지역지구"] or A["행위제한"] is not None):
         return ""
     o = ["<h2>입지 조회 상세</h2>"]
-    if A["공급자"]:
-        o.append("<p class=small>공급자: " + _h(" / ".join(f"{k}: {v}" for k, v in A["공급자"].items())) + "</p>")
-    if A["호출"]:
-        o.append("<p class=small>호출: " + _h(", ".join(f"{k} {v}" for k, v in A["호출"].items())) + "</p>")
     if A["미매핑_지역지구"]:
-        o.append("<h3>미매핑 지역·지구 (우리 입력 키에 없음 — 별도 확인)</h3><p class=small>조회된 지역·지구인데 걸리는 법을 정하지 못한 것입니다. 토지이음에서 근거 법령을 확인하세요.</p>"
-                 "<table><thead><tr><th>이름</th><th>코드</th><th>저촉여부</th></tr></thead><tbody>" +
+        o.append("<h3>기타 지역·지구 (근거 법령 별도 확인)</h3><table><thead><tr><th>이름</th><th>코드</th><th>저촉여부</th></tr></thead><tbody>" +
                  "".join("<tr><td>%s</td><td>%s</td><td>%s</td></tr>" % (_h(x.get("이름", "")), _h(x.get("코드", "")), _h(x.get("저촉여부", ""))) for x in A["미매핑_지역지구"]) + "</tbody></table>")
     if A["정보성_지역지구"]:
-        o.append("<h3>참고 지역·지구 (이미 걸린 법으로 갈음되거나 해당 사업만 관련)</h3><table><thead><tr><th>지역지구</th><th>설명</th><th>근거</th></tr></thead><tbody>" +
-                 "".join("<tr><td>%s</td><td>%s</td><td>%s</td></tr>" % (_h(x.get("이름", "")), _h(x.get("설명", "")), _h(cut(x.get("근거", ""), 200))) for x in A["정보성_지역지구"]) + "</tbody></table>")
+        o.append("<h3>참고 지역·지구</h3><table><thead><tr><th>지역지구</th><th>설명</th><th>근거</th></tr></thead><tbody>" +
+                 "".join("<tr><td>%s</td><td>%s</td><td>%s</td></tr>" % (_h(x.get("이름", "")), _h(x.get("설명", "")), _h(cut(scrub(x.get("근거", "")), 200))) for x in A["정보성_지역지구"]) + "</tbody></table>")
     H = A["행위제한"]
     if H is not None:
-        o.append("<h3>행위제한 — 이 땅의 지역·지구에서 이 용도로 짓는 것</h3><p class=small>토지이용규제 행위제한정보 API 결과입니다(참고용). 행위명이 건축법 시행령 별표의 세부 용도 단위라, "
-                 "<b>조회되지 않았다고 해서 불가·허용을 뜻하지 않습니다.</b></p>")
+        o.append("<h3>행위제한</h3><p class=small>미조회 항목은 불가·허용이 아니라 토지이음에서 확인 필요.</p>")
         if H["조회된_규정"]:
             rows = []
             for f in sorted(H["조회된_규정"], key=lambda f: (f["지역지구"], f["용도"], f["행위명"])):
@@ -900,14 +906,12 @@ def _html_lookup_detail(A):
             for f in H["조회된_규정"]:
                 seen[(f["지역지구"], f["용도"], f["행위명"])].add(f["가능여부"])
             if any(len(v) > 1 for v in seen.values()):
-                o.append("<p class=small>같은 지역지구·용도에 ‘가능’과 ‘금지’가 함께 나오면 건축법 시행령 별표 1의 호·목별 결과가 섞인 것입니다. 근거 조항(호·목)을 보고 어느 용도 분류에 해당하는지 확인하세요.</p>")
-        else:
-            o.append("<p>조회된 규정이 없습니다.</p>")
+                o.append("<p class=small>가능·금지가 함께 나오면 호·목별 결과가 섞인 것. 근거 조항으로 용도 분류 확인.</p>")
         o.append("<ul>")
         for u, zs in H["조회되지_않음"].items():
-            o.append("<li><b>조회되지 않음 — 토지이음에서 확인</b> (%s): %s</li>" % (_h(u), _h(", ".join(zs))))
+            o.append("<li>미조회, 토지이음 확인 (%s): %s</li>" % (_h(u), _h(", ".join(zs))))
         if H["실패"]:
-            o.append("<li>조회 실패 %d건(호출 제한·오류 — 다시 실행): %s</li>" % (len(H["실패"]), _h(", ".join(f"{x['지역지구']}·{x['행위명']}" for x in H["실패"][:10]))))
+            o.append("<li>조회 실패 %d건, 재실행 필요: %s</li>" % (len(H["실패"]), _h(", ".join(f"{x['지역지구']}·{x['행위명']}" for x in H["실패"][:10]))))
         for x in H["기타"]:
             o.append("<li>%s %s: %s</li>" % (_h(x["용도"] or "-"), _h(x["지역지구"]), _h(x["상태"])))
         o.append("</ul>")

@@ -44,3 +44,4 @@ table.sum{width:100%;border-collapse:collapse;font-size:14px;background:#fff}tab
 .opts.what label:has(input:checked){background:var(--pri2);border-color:var(--pri)}.opts.what input{position:absolute;opacity:0}.opts.what label{position:relative}
 .opts.what small{color:var(--mute);font-size:12px}.opts.what b{font-size:15px}
 .more summary{cursor:pointer;font-weight:700}.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-top:8px}.grid3 label{font-size:14px}
+.grp{margin:14px 0 6px;font-size:14px;color:var(--mute)}.grp:first-child{margin-top:0}

@@ -30,7 +30,7 @@ def load_map():
 def options():
     """화면용 '무엇을' 선택지 [{id,라벨,설명,구분}] + 메타 문구"""
     m = load_map()
-    return {"무엇": [{"id": w["id"], "라벨": w["라벨"], "설명": w["설명"], "구분": w["구분"]} for w in m["무엇"]],
+    return {"무엇": [{"id": w["id"], "라벨": w["라벨"], "설명": w["설명"], "구분": w["구분"], "묶음": w.get("묶음", "")} for w in m["무엇"]],
             "예산_해석": m["메타"]["예산_해석"], "기본_시행자": m["메타"]["기본_시행자"]}
 
 
@@ -66,53 +66,59 @@ def estimate(simple):
     assume, guess = [], {}
     if w is None:
         w = next(x for x in m["무엇"] if x["id"] == "모르겠음")
-        assume.append("'무엇을' 짓는지 알 수 없어 공사 구분·시설·용도를 모름으로 두었습니다(관련 법이 넓게 '검토 필요'로 나옵니다).")
-    ans = {"공사.구분": w["구분"], "공사.시설": list(w["시설"]), "시행자.구분": "공공(국가·지자체·공공기관)" if str(s.get("시행자", "")).startswith("공공") else "민간"}
-    if "시행자" not in s or not s.get("시행자"):
-        assume.append("시행자는 민간으로 보았습니다.")
-    acts = []
+    public = str(s.get("시행자", "")).startswith("공공")
+    ans = {"공사.구분": w["구분"], "공사.시설": list(w["시설"]),
+           "시행자.구분": "공공(국가·지자체·공공기관)" if public else "민간"}
     if w["구분"] == "건축":
         ans["공사.건축행위"] = list(meta["기본_건축행위"]); ans["공사.건축물용도"] = list(w["건축물용도"])
         acts = ["굴착(터파기·지하 굴착)", "형질변경(땅 깎기·메우기·부지조성)"]
-        assume.append("새로 짓는 것(신축)으로 보았고, 터파기와 부지 조성이 따른다고 가정했습니다.")
+        assume.append("용도: " + ", ".join(w["건축물용도"]) + " / 신축·굴착·형질변경, " + ("공공" if public else "민간") + " 시행으로 봄")
     elif w["구분"] == "토목":
         acts = list(w["행위"])
-        assume.append("토목 공사의 기본 행위: " + ", ".join(acts) + " (가정)")
+        assume.append("시설: " + ", ".join(w["시설"]) + " / 행위: " + ", ".join(a.split("(")[0] for a in acts) + ", " + ("공공" if public else "민간") + " 시행으로 봄")
     else:
         ans["공사.건축행위"] = ["모름"]; ans["공사.건축물용도"] = ["모름"]; acts = ["모름"]
+        assume.append("무엇을 짓는지 미정 — 구분·시설·용도·행위 모름 처리")
     ans["공사.행위"] = acts
 
-    # 예산 → 공사비, 연면적 범위
     b = num(s.get("예산_억원"))
     if b is None and s.get("예산_억원") not in (None, ""):
-        assume.append("예산 값을 숫자로 읽지 못해 비워 두었습니다(모름).")
+        assume.append("예산 값을 읽지 못해 비움")
     if b is not None:
         ans["규모.공사비_억원"] = b
-        assume.append(f"예산 {b:g}억원을 공사비로 보았습니다(토지 매입비·설계감리비·인허가 비용이 들어 있으면 실제 공사비는 더 작습니다).")
     area, scale = num(s.get("연면적_m2")), {}
-    if area is not None:
-        ans["규모.연면적_m2"] = area; scale["연면적"] = f"{area:g}㎡(입력값)"
-    elif w["구분"] == "건축" and b is not None and w.get("단가"):
-        lo, hi = w["단가"]
-        mx = b * 1e8 / (lo * 1e4); mn = b * 1e8 / (hi * 1e4) * FLOOR_FACTOR
-        ans["규모.연면적_m2"] = {"최소": _r(mn), "최대": _r(mx)}
-        scale["연면적"] = f"추정 {_r(mn):,}~{_r(mx):,}㎡"
-        guess["규모.연면적_m2"] = f"예산 ÷ ㎡당 공사비({lo}~{hi}만원, 임시 가정치)로 추정. 최소는 설계·부대비 가능성을 감안해 ×{FLOOR_FACTOR}"
-        src = w.get("단가_출처") or {}
-        assume.append(f"연면적은 ㎡당 공사비 {lo}~{hi}만원으로 {_r(mn):,}~{_r(mx):,}㎡로 추정했습니다(하한 {lo}만원은 행정안전부 2025년 건물신축가격기준액, 상한 {hi}만원은 임시 가정치). 알고 계시면 입력해 주세요.")
-        guess["규모.연면적_m2"] += " | 출처: " + "; ".join(f"{k} {v}" for k, v in src.items())
-    elif w["구분"] == "건축":
-        assume.append("예산이 없어 연면적을 추정하지 못했습니다(모름).")
-    for key, src, lab, u in (("규모.층수", "층수", "층수", "층"), ("규모.부지면적_m2", "부지면적_m2", "부지면적", "㎡")):
-        v = num(s.get(src))
-        if v is not None:
-            ans[key] = v; scale[lab] = f"{v:g}{u}(입력값)"
-    for lab, key in (("층수", "규모.층수"), ("부지면적", "규모.부지면적_m2")):
-        if key not in ans:
-            scale.setdefault(lab, "모름(추정하지 않음)")
-    if w["구분"] == "토목":
-        scale.setdefault("연면적", "해당 없음(토목)")
-    scale["공사비"] = f"{b:g}억원(예산을 공사비로 봄)" if b is not None else "모름"
+    if w["구분"] == "건축":
+        if area is not None:
+            ans["규모.연면적_m2"] = area; scale["연면적"] = f"{area:g}㎡(입력값)"
+        elif b is not None and w.get("단가"):
+            lo, hi = w["단가"]
+            mx = b * 1e8 / (lo * 1e4); mn = b * 1e8 / (hi * 1e4) * FLOOR_FACTOR
+            ans["규모.연면적_m2"] = {"최소": _r(mn), "최대": _r(mx)}
+            scale["연면적"] = f"추정 {_r(mn):,}~{_r(mx):,}㎡"
+            src = w.get("단가_출처") or {}
+            guess["규모.연면적_m2"] = f"예산 ÷ ㎡당 공사비({lo}~{hi}만원)로 추정, 최소는 설계·부대비 감안 ×{FLOOR_FACTOR}" + (" | 출처: " + "; ".join(f"{k} {v}" for k, v in src.items()) if src else "")
+            assume.append(f"예산 {b:g}억원 = 공사비로 봄. 연면적 {_r(mn):,}~{_r(mx):,}㎡ 추정(㎡당 {lo}~{hi}만원, 하한 행안부 2025 건물신축가격기준액·상한 임시값)")
+        else:
+            assume.append("예산 미입력 — 연면적 모름")
+        for lab, key, src_k, u in (("층수", "규모.층수", "층수", "층"), ("부지면적", "규모.부지면적_m2", "부지면적_m2", "㎡")):
+            v = num(s.get(src_k))
+            if v is not None:
+                ans[key] = v; scale[lab] = f"{v:g}{u}(입력값)"
+            else:
+                scale[lab] = "모름"
+    else:   # 토목: 규모 추정 없음
+        got = []
+        for lab, key, src_k, u in (("길이", "규모.길이_m", "길이_m", "m"), ("사업면적", "규모.부지면적_m2", "부지면적_m2", "㎡")):
+            v = num(s.get(src_k))
+            if v is not None:
+                ans[key] = v; scale[lab] = f"{v:g}{u}(입력값)"; got.append(lab)
+            else:
+                scale[lab] = "모름"
+        if b is not None:
+            assume.append(f"예산 {b:g}억원 = 공사비로 봄")
+        if not got:
+            assume.append("규모 미입력")
+    scale["공사비"] = f"{b:g}억원" if b is not None else "모름"
     card = {"사업명": str(s.get("사업명") or "")[:200], "기본.사업지주소": str(s.get("주소") or s.get("기본.사업지주소") or "").strip(), "답": ans}
     info = {"무엇": w["라벨"], "무엇_id": w["id"], "구분": w["구분"], "용도": w.get("건축물용도", []), "시설": w["시설"], "기본행위": acts,
             "규모": scale, "가정": assume, "추정": guess,
@@ -123,13 +129,13 @@ def estimate(simple):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--what", default=""); ap.add_argument("--budget"); ap.add_argument("--address", default="")
-    ap.add_argument("--area"); ap.add_argument("--floors"); ap.add_argument("--site"); ap.add_argument("--json", action="store_true")
+    ap.add_argument("--area"); ap.add_argument("--length"); ap.add_argument("--public", action="store_true"); ap.add_argument("--floors"); ap.add_argument("--site"); ap.add_argument("--json", action="store_true")
     ap.add_argument("--list", action="store_true")
     a = ap.parse_args()
     if a.list:
         print(json.dumps(options(), ensure_ascii=False, indent=1)); return 0
-    card, info = estimate({"주소": a.address, "무엇": a.what, "예산_억원": a.budget, "연면적_m2": a.area, "층수": a.floors, "부지면적_m2": a.site})
-    print(json.dumps({"card": card, "info": info}, ensure_ascii=False, indent=1) if a.json else "\n".join(["이렇게 추정했습니다"] + ["- " + x for x in info["가정"]]))
+    card, info = estimate({"주소": a.address, "무엇": a.what, "예산_억원": a.budget, "연면적_m2": a.area, "층수": a.floors, "부지면적_m2": a.site, "길이_m": a.length, "시행자": "공공" if a.public else ""})
+    print(json.dumps({"card": card, "info": info}, ensure_ascii=False, indent=1) if a.json else "\n".join(["추정 내용"] + ["- " + x for x in info["가정"]]))
     return 0
 
 

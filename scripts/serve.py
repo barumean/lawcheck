@@ -63,10 +63,10 @@ def form_payload():
     for i in f["항목"]:
         if i.get("입력방식") != "사용자":
             continue
-        d = dict(i)                       # 있는 그대로
+        d = {k: (re.sub(r"\s*공공기관 청사 같은 공개 주소로 시험하세요\.?", "", v) if isinstance(v, str) else v) for k, v in i.items()}   # 시험용 안내 문구만 제거, 나머지는 그대로
         d.setdefault("형식", i.get("유형"))   # 별칭(유형=형식, 도움말=설명)
-        if "도움말" in i:
-            d.setdefault("설명", i["도움말"])
+        if "도움말" in d:
+            d.setdefault("설명", d["도움말"])
         items.append(d)
     return {"메타": {k: f["메타"].get(k) for k in ("기준일", "버전", "사용자_칸_수", "설명")}, "항목": items}
 
@@ -74,7 +74,7 @@ def form_payload():
 def clean_card(obj, allowed):
     """카드 검증·정리. 문제가 있으면 (None, 메시지). 값 길이·타입을 제한하고 문자열 숫자는 숫자로."""
     if not isinstance(obj, dict):
-        return None, "카드는 JSON 객체여야 합니다."
+        return None, "카드는 JSON 객체여야 함"
     opt = obj.get("_옵션") if isinstance(obj.get("_옵션"), dict) else {}
     ans_src = obj.get("답") if isinstance(obj.get("답"), dict) else {}
     flat = {k: v for k, v in obj.items() if "." in k and k != "기본.사업지주소"}
@@ -83,23 +83,23 @@ def clean_card(obj, allowed):
         if not isinstance(k, str) or len(k) > 60:
             continue
         if k not in allowed:
-            msgs.append(f"알 수 없는 칸 '{k[:40]}'은(는) 무시했습니다.")
+            msgs.append(f"알 수 없는 칸 '{k[:40]}' 무시")
             continue
         t = allowed[k]
         if isinstance(v, list):
             if len(v) > MAX_LIST:
-                return None, f"'{k}' 선택이 너무 많습니다."
+                return None, f"'{k}' 선택 개수 초과"
             v = [str(x)[:MAX_STR] for x in v if isinstance(x, (str, int, float)) and not isinstance(x, bool)]
         elif isinstance(v, bool) or isinstance(v, (dict,)):
-            msgs.append(f"'{k}' 값 형식이 올바르지 않아 비워 두었습니다.")
+            msgs.append(f"'{k}' 형식 오류 — 비움")
             v = None
         elif isinstance(v, str):
             if len(v) > MAX_STR:
-                return None, f"'{k}' 값이 너무 깁니다({MAX_STR}자 이하)."
+                return None, f"'{k}' 값이 너무 김({MAX_STR}자 이하)"
         if t == "숫자" and v not in (None, ""):
             n = screen.to_num(v if not isinstance(v, list) else (v[0] if v else None))
             if n is None or n < 0 or n > 1e12:
-                msgs.append(f"'{k}'는 0 이상의 숫자여야 합니다 — 비워 두고(모름) 진행했습니다.")
+                msgs.append(f"'{k}' 숫자 아님 — 비움(모름 처리)")
                 v = None
             else:
                 v = n
@@ -108,7 +108,7 @@ def clean_card(obj, allowed):
     if not isinstance(addr, str):
         addr = ""
     if len(addr) > MAX_STR:
-        return None, "주소가 너무 깁니다."
+        return None, "주소가 너무 김"
     name = obj.get("사업명", "")
     name = name[:200] if isinstance(name, str) else ""
     card = {"사업명": name, "기본.사업지주소": addr.strip(), "답": ans}
@@ -118,7 +118,7 @@ def clean_card(obj, allowed):
 def clean_simple(obj):
     """간단 입력 정리: 주소·무엇을·예산·더_알면(연면적·층수·부지면적)만 통과시키고 길이·형식을 제한."""
     if not isinstance(obj, dict):
-        return None, "입력은 JSON 객체여야 합니다."
+        return None, "입력은 JSON 객체여야 함"
     opt = obj.get("_옵션") if isinstance(obj.get("_옵션"), dict) else {}
     msgs = []
 
@@ -130,7 +130,7 @@ def clean_simple(obj):
             return None
         n = screen.to_num(v)
         if n is None or n < 0 or n > 1e12:
-            msgs.append(f"'{name}'은 0 이상의 숫자여야 합니다 — 비워 두고 진행했습니다.")
+            msgs.append(f"'{name}' 숫자 아님 — 비움(모름 처리)")
             return None
         return n
 
@@ -141,7 +141,7 @@ def clean_simple(obj):
         what = text(what, 100)
     more_src = obj.get("더_알면") if isinstance(obj.get("더_알면"), dict) else obj
     more = {}
-    for k in ("연면적_m2", "층수", "부지면적_m2"):
+    for k in ("연면적_m2", "층수", "부지면적_m2", "길이_m"):
         n = number(more_src.get(k), k)
         if n is not None:
             more[k] = n
@@ -151,7 +151,7 @@ def clean_simple(obj):
     if isinstance(sh, str) and sh.strip():
         simple["시행자"] = sh.strip()[:40]
     if not simple["무엇"]:
-        return None, "'무엇을 짓고 싶은지'를 선택하세요."
+        return None, "'무엇을' 선택 필요"
     # 간단 입력은 행위제한(호출 12회 이상, 수십 초)을 기본 생략 — _옵션.행위제한=true 일 때만 조회
     return simple, {"조회": bool(opt.get("조회", True)), "행위제한": opt.get("행위제한") is True, "msgs": msgs}
 
@@ -192,7 +192,7 @@ def pack(r, notes, msgs):
                     "공사구분": r["공사구분"], "사업명": r["사업명"], "추정_있음": bool(r.get("추정"))})
     return {"summary": summary, "html": screen.render_html(r), "html_page": screen.render_html(r, standalone=True),
             "md": screen.render_md(r), "추정": r.get("추정", []),
-            "notes": msgs + [n for n in notes if "조회 실패" in n or "비어 있" in n], "상태": A["상태"]}
+            "notes": msgs + [n for n in notes if "조회 실패" in n or "미입력" in n or "주소 없음" in n], "상태": A["상태"]}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -236,64 +236,64 @@ class Handler(BaseHTTPRequestHandler):
     # -- GET
     def do_GET(self):
         if not self._host_ok():
-            return self._err(HTTPStatus.FORBIDDEN, "허용되지 않은 접속 주소입니다. http://127.0.0.1 로 접속하세요.")
+            return self._err(HTTPStatus.FORBIDDEN, "허용되지 않은 접속 주소. http://127.0.0.1 로 접속")
         path = unquote(urlparse(self.path).path)
         if path == "/api/form":
             try:
                 return self._send(200, form_payload())
             except (OSError, ValueError, KeyError):
-                return self._err(500, "입력 양식(input-form.json)을 읽지 못했습니다.")
+                return self._err(500, "입력 양식 읽기 실패(input-form.json)")
         if path == "/api/simple":
             try:
                 import estimate
                 return self._send(200, estimate.options())
             except Exception as e:
                 sys.stderr.write("simple 옵션 오류: %s\n" % type(e).__name__)
-                return self._err(503, "간단 입력 선택지를 읽지 못했습니다(scripts/estimate.py·simple-map.json 확인).")
+                return self._err(503, "간단 입력 선택지 읽기 실패(estimate.py·simple-map.json 확인)")
         if path in ("/", "/index.html"):
             f = WEB / "index.html"
             if f.is_file():
                 return self._send(200, f.read_bytes(), MIME[".html"])
             return self._send(200, GUIDE.replace("%PORT%", str(self.server.server_address[1])), MIME[".html"])
         if path.startswith("/api/"):
-            return self._err(404, "없는 경로입니다.")
+            return self._err(404, "없는 경로")
         # 정적 파일: web/ 안에서만(상위 경로 이동 금지)
         rel = path.lstrip("/")
         f = (WEB / rel).resolve()
         try:
             f.relative_to(WEB.resolve())
         except ValueError:
-            return self._err(404, "없는 파일입니다.")
+            return self._err(404, "없는 파일")
         if f.is_file() and f.suffix.lower() in MIME:
             return self._send(200, f.read_bytes(), MIME[f.suffix.lower()])
-        return self._err(404, "없는 파일입니다.")
+        return self._err(404, "없는 파일")
 
     # -- POST
     def do_POST(self):
         if not self._host_ok() or not self._origin_ok():
-            return self._err(HTTPStatus.FORBIDDEN, "허용되지 않은 요청입니다.")
+            return self._err(HTTPStatus.FORBIDDEN, "허용되지 않은 요청")
         if urlparse(self.path).path != "/api/check":
-            return self._err(404, "없는 경로입니다.")
+            return self._err(404, "없는 경로")
         if not (self.headers.get("Content-Type") or "").lower().startswith("application/json"):
-            return self._err(415, "Content-Type은 application/json 이어야 합니다.")
+            return self._err(415, "Content-Type은 application/json 이어야 함")
         try:
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             n = -1
         if n < 0 or n > MAX_BODY:
-            return self._err(413, "요청이 너무 큽니다(1MB 이하).")
+            return self._err(413, "요청이 너무 큼(1MB 이하)")
         raw = self.rfile.read(n) if n else b""
         try:
             body = json.loads(raw.decode("utf-8")) if raw else {}
         except (ValueError, UnicodeDecodeError):
-            return self._err(400, "JSON 형식이 올바르지 않습니다.")
+            return self._err(400, "JSON 형식 오류")
         try:
             res, err = run_check(body)
         except Exception as e:   # 서버가 죽지 않게 — 내용은 로그에 남기지 않고 형식만
             sys.stderr.write("check 처리 중 오류: %s\n" % type(e).__name__)
-            return self._err(500, "처리 중 오류가 났습니다. 입력을 확인하고 다시 시도하세요.")
+            return self._err(500, "처리 중 오류. 입력 확인 후 재시도")
         if res is None:
-            return self._err(400, err if isinstance(err, str) else "입력을 처리하지 못했습니다.")
+            return self._err(400, err if isinstance(err, str) else "입력 처리 실패")
         return self._send(200, res)
 
 

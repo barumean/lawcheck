@@ -12,7 +12,7 @@ sc = importlib.util.spec_from_file_location("sc", H / "score_cases.py"); score =
 FORM = json.loads((ROOT / "curated/screening/input-form.json").read_text(encoding="utf8"))["항목"]
 web = sys.argv[sys.argv.index("--web") + 1] if "--web" in sys.argv else None
 tot = ok = 0; rows = []
-for f in sorted((C / "inputs").glob("S*.json")):
+for f in sorted((C / "inputs").glob("[ST]*.json")):
     sid = f.stem; inp = json.loads(f.read_text(encoding="utf8")); ans = json.loads((C / "answers" / f.name).read_text(encoding="utf8"))
     simple = {k: v for k, v in inp.items() if k not in ("id", "문장")}
     simple.update({k: v for k, v in (inp.get("더_아는_것") or {}).items()}); simple.pop("더_아는_것", None)
