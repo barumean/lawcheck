@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>개발사업 인허가 법령 스크리닝</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <h1>개발사업 인허가 법령 스크리닝</h1>
+  <p>사업 내용을 입력하면 <b>관련될 수 있는 법령</b>을 빠짐없이 나열합니다. 판정이 아니라 <b>검토 대상 목록</b>입니다. 모르는 칸은 <b>모름</b>(또는 빈칸)으로 두면 '검토 필요'로 남습니다.</p>
+</header>
+
+<main>
+  <div id="notice" class="notice" hidden></div>
+
+  <div class="modes" id="modes" hidden>
+    <button type="button" id="mSimple" class="tab on">간단하게 (기본)</button>
+    <button type="button" id="mDetail" class="tab">자세히 입력</button>
+  </div>
+
+  <section id="simpleArea" hidden>
+    <form id="sform" autocomplete="off" novalidate>
+      <div class="field"><label class="q" for="sAddr">① 어디에 지으시나요?<span class="req">*</span></label>
+        <p class="help">지번 또는 도로명 주소. 이 주소로 용도지역·규제 지역을 자동으로 조회합니다.</p>
+        <input type="text" id="sAddr" maxlength="300" placeholder="예: 서울특별시 중구 세종대로 110"></div>
+      <div class="field"><label class="q">② 무엇을 지으시나요?<span class="req">*</span></label>
+        <p class="help">가장 가까운 것을 고르세요. 정확하지 않아도 됩니다.</p>
+        <div id="sWhat" class="opts what"></div></div>
+      <div class="field"><label class="q" for="sBudget">③ 예산은 얼마인가요?</label>
+        <p class="help">공사에 쓸 총액으로 봅니다. 토지 매입비·설계비가 들어 있으면 실제 공사비는 더 작습니다. 모르면 비워 두세요.</p>
+        <div class="num"><input type="number" id="sBudget" min="0" step="any" placeholder="예: 5"><span>억원</span></div></div>
+      <details class="field more"><summary>④ 더 알고 있는 게 있으면 입력 (선택)</summary>
+        <p class="help">모르면 건너뛰세요. 입력하면 추정 대신 이 값을 씁니다.</p>
+        <div class="grid3">
+          <label>연면적<div class="num"><input type="number" id="sArea" min="0" step="any"><span>㎡</span></div></label>
+          <label>층수<div class="num"><input type="number" id="sFloors" min="0" step="1"><span>층</span></div></label>
+          <label>부지면적<div class="num"><input type="number" id="sSite" min="0" step="any"><span>㎡</span></div></label>
+        </div>
+      </details>
+      <div class="nav"><span class="hint" id="sBasis"></span><button type="button" id="sRun" class="primary">법령 검토 실행</button></div>
+    </form>
+  </section>
+
+  <section id="formArea" hidden>
+    <p class="hint">자세히 모드: 사업 내용을 직접 하나씩 입력합니다. 대부분은 간단 모드로 충분합니다.</p>
+    <ol id="steps" class="steps"></ol>
+    <form id="form" autocomplete="off" novalidate></form>
+    <div class="nav">
+      <button type="button" id="prev" class="ghost">이전</button>
+      <span id="stepInfo"></span>
+      <button type="button" id="next">다음</button>
+      <button type="button" id="run" class="primary" hidden>법령 검토 실행</button>
+    </div>
+    <details class="tools">
+      <summary>카드 JSON 내려받기 / 불러오기 · 입력 지우기</summary>
+      <div class="toolrow">
+        <button type="button" id="dl" class="ghost">카드 JSON 내려받기</button>
+        <label class="filebtn ghost">카드 JSON 불러오기<input type="file" id="ul" accept=".json,application/json" hidden></label>
+        <button type="button" id="clear" class="ghost danger">입력 모두 지우기</button>
+      </div>
+      <p class="hint">입력 내용은 이 브라우저(localStorage)에만 임시 저장됩니다. 실제 개인 주소는 공유 폴더에 저장하지 마세요.</p>
+    </details>
+  </section>
+
+  <section id="busy" class="busy" hidden>
+    <div class="spinner"></div>
+    <p>주소·입지를 조회하고 법령을 검토하는 중입니다… <b id="elapsed">0</b>초 — 보통 몇 초, 최대 1~2분 걸립니다. 창을 닫지 마세요.</p>
+  </section>
+
+  <section id="result" hidden>
+    <h2>검토 결과</h2>
+    <div id="cards" class="cards"></div>
+    <div id="rnotes" class="notice" hidden></div>
+    <div class="toolrow noprint">
+      <button type="button" id="detailRun" class="primary" hidden title="행위제한 조회는 호출이 많아 시간이 더 걸립니다">이 땅에서 이 용도가 가능한지 상세 조회 (1~2분)</button>
+      <button type="button" id="mdsave" class="ghost">md 저장</button>
+      <button type="button" id="print" class="ghost">인쇄 / PDF 저장</button>
+      <button type="button" id="back" class="ghost">입력으로 돌아가기</button>
+    </div>
+    <iframe id="frame" title="검토 결과" sandbox="allow-same-origin"></iframe>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

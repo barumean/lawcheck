@@ -6,7 +6,7 @@ Claude Code 스킬(`/permit-law`)의 백엔드 데이터로 사용되며, 오프
 
 ## 구성
 
-- **67개 법령, 199개 파일** (법률 + 시행령 + 시행규칙), 7개 카테고리
+- **135개 법령, 399개 파일** (법률 + 시행령 + 시행규칙), 7개 카테고리
 - 각 법령은 마크다운 1파일, YAML frontmatter에 법령MST·법령ID·공포/시행일자·소관부처·law.go.kr 출처 포함
 
 ```
@@ -18,10 +18,19 @@ data/consolidations.json  인허가 의제 조항 74개 위치 (조문 제목 �
 curated/                  [정리본] raw에서 파생한 자료 — sync 영향 없음 (curated/README.md 참조)
   consolidations/         의제 관계 그래프: 각 호 파싱 845건, 피의제 조문 역인덱스 285종
   checklists/             사업유형별 절차·인허가 체크리스트 8종 (공통/개발행위/주택/정비/도시개발/산단/물류/관광)
+  lawcode/                인용 검사(삭제·부존재 조문 인용 후보)·위임 그래프
+  thresholds/             별표 구조화: 환경영향평가법 시행령 별표2·3·4, 자연재해대책법 시행령 별표1 (자동추출, 검수 전)
 scripts/sync.sh           legalize-kr에서 raw 재동기화 + 인덱스 재생성
 scripts/build_index.py    laws/ → laws.json, consolidations.json 생성
 scripts/build_consolidation_graph.py  의제 조항 각 호 파싱 → curated/consolidations/ 생성
-.claude/skills/permit-law/  인허가 법령 검색 스킬
+scripts/build_lawcode.py  법령을 코드로 읽기: 인용 해석(링크 검사)·위임 그래프 → curated/lawcode/ 생성
+scripts/build_thresholds.py  law.go.kr 별표 PDF → curated/thresholds/ (PyMuPDF 필요, 네트워크 사용 — sync와 별도 실행)
+.claude/skills/lawcheck/             사업 검토 진입점: 문답 → 판정 엔진 → 검토서·절차도
+.claude/skills/permit-law/           인허가 법령·조문 조회 (lawcheck 하위)
+.claude/skills/civil-permit-review/  토목·항만·어항 검토 지식 (lawcheck 하위)
+scripts/lawcheck.py                  판정 엔진: 사업 카드 → 인허가·의제·영향평가 판정 (curated/rules/ 규칙)
+docs/PLAN.md, docs/CONTRACT.md       작업 계획, 판정 엔진 입출력 계약
+tests/scenarios/                     검증용 가상 사업 정답셋
 ```
 
 ### 카테고리
@@ -32,7 +41,7 @@ scripts/build_consolidation_graph.py  의제 조항 각 호 파싱 → curated/c
 | 02_건축주택 | 건축법, 주택법, 공공주택특별법, 민간임대주택법, 주차장법 |
 | 03_개발사업 | 도시개발법, 도시정비법, 택지개발촉진법, 산업입지법, 물류시설법, 관광진흥법 등 사업시행 근거법 |
 | 04_토지농지산지 | 농지법(농지전용), 산지관리법(산지전용), 공유수면법, 토지보상법, 국유재산법 |
-| 05_기반시설 | 도로법, 하천법, 수도법, 하수도법, 지하수법, 전기사업법, 도시교통정비촉진법 |
+| 05_기반시설 | 도로법, 하천법, 수도법, 하수도법, 지하수법, 전기사업법, 도시교통정비촉진법, 항만·어항·마리나·연안·해양공간·해양이용영향평가, 철도·도시철도·공항, 도시공원, 댐·수자원·친수구역, 건설기술진흥법, 민간투자법, 지하안전관리법, 골재채취법 |
 | 06_환경재해 | 환경영향평가법, 대기/물환경보전법, 폐기물관리법, 자연재해대책법 |
 | 07_문화안전기타 | 문화유산법, 매장유산법, 장사법, 군사기지법, 교육환경법, 소방시설법 |
 
@@ -52,6 +61,52 @@ grep -rn "인허가 의제" laws/
 /permit-law  (또는 인허가 관련 질문 시 자동 활성화)
 ```
 
+## 스크리닝 사용법
+
+사업 내용과 주소를 한 장의 카드에 적으면, 주소로 입지(용도지역·하천·산지·농지 등)를 자동 조회해 **걸릴 수 있는 법령·인허가 목록**을 만들어 줍니다. 판정이 아니라 *빠짐없이 짚는* 스크리닝이므로 모르는 칸은 비워 두면 됩니다(모름 → 관련 법이 '검토 필요'로 남음).
+
+```bash
+# 1) 빈 카드를 복사해 채운다 (18칸: 주소 + 사업 내용 + 규모 + 입지 2 + 이력 2, 선택지·설명은 _질문에 있음)
+cp curated/screening/card-template.json 내카드.json
+
+# 2) 한 번에 실행: 주소 자동조회(+행위제한) → 스크리닝 → 내카드.결과.md
+python -X utf8 scripts/check.py 내카드.json
+```
+
+| 옵션 | 뜻 |
+|---|---|
+| `--out 폴더` | 결과 저장 폴더(기본: 카드가 있는 폴더) |
+| `--format md\|json\|both` | 결과 형식(기본 md) |
+| `--no-lookup` | 주소 조회 없이 실행(입지는 모름 처리) |
+| `--no-restrictions` | 행위제한(지역지구 × 용도 가능여부) 조회 생략 — 호출이 많아 수십 초 걸리므로 빨리 보려면 사용 |
+
+- **결과 읽는 법:** 맨 위 `입지 자동조회` 상태 → `한눈에` 표 → 1.해당(받아야 할 것) → 2.꼭 확인할 것 → 3.입력을 확인하면 풀리는 것(접힘) → 4.공사 중 공통 의무(접힘) → 맨 아래 `입지 조회 상세`(미매핑 지역·지구, 행위제한).
+- **인증키:** 저장소 루트 `.env`에 둡니다(`.gitignore`에 포함). 변수는 `info_arLandUseInfoService_api`(행위제한), `juso_api` 또는 `JUSO_KEY`(도로명주소), `vworld_api` 또는 `VWORLD_KEY`(토지이용계획)이며 `docs/api/README.md`를 보세요. 키가 없으면 조회가 실패하고 입지는 모름으로 처리됩니다(결과 맨 위에 경고).
+- **주의:** 결과에는 주소와 조회 응답이 들어갑니다. **실제 개인 주소의 결과를 저장소 안에 저장하거나 커밋하지 마세요.** 시험은 공공기관 청사 같은 공개 주소로 하세요. 조회 값은 참고용이므로 토지이음 토지이용계획확인서와 대조하세요.
+### 간단 입력 (기본) — 어디에·무엇을·예산
+
+사업자는 보통 "얼마로, 어디에, 무엇을 짓고 싶다"만 압니다. 기본 입력은 **주소 · 무엇을 · 예산(억원)** 세 가지이고, "알면 입력"(연면적·층수·부지면적)은 선택입니다. 나머지(공사 구분·시설·용도·행위·연면적 범위)는 `scripts/estimate.py`가 추정하며, 결과 맨 위 "이렇게 추정했습니다" 상자에 어떻게 추정했는지(예산=공사비로 봄, 단가는 임시 가정치 등)를 밝힙니다. 추정한 규모는 범위(최소~최대)로 다뤄, 범위가 법령 기준에 걸치면 제외하지 않고 "꼭 확인"으로 둡니다. 18칸 입력은 화면의 **자세히** 모드로 그대로 쓸 수 있습니다.
+
+```bash
+curl -s -X POST http://127.0.0.1:8765/api/check -H "Content-Type: application/json" \
+  -d '{"주소":"(공개 주소)","무엇":"음식점·카페","예산_억원":5,"더_알면":{"층수":2}}'   # 서버 실행 중일 때
+```
+
+### HTML 화면으로 입력하기
+
+JSON을 손으로 채우는 대신 브라우저 양식을 쓸 수 있습니다(내 PC에서만 동작, 외부 접속 불가).
+
+```bash
+python -X utf8 scripts/serve.py          # http://127.0.0.1:8765 가 브라우저로 열림 (종료: Ctrl+C)
+python -X utf8 scripts/serve.py --port 9000 --no-browser   # 포트 지정·브라우저 자동 열기 끔
+```
+
+- 화면에서 칸을 채우고 실행하면 같은 처리(`check.py`와 동일: 주소 자동조회 → 스크리닝)를 한 뒤 결과를 화면에 보여 줍니다. 행위제한까지 조회하면 수십 초 걸릴 수 있습니다.
+- 결과는 서버나 저장소에 저장되지 않습니다. 화면의 저장 버튼(마크다운)이나 브라우저 인쇄(PDF)로 원하는 곳에 저장하세요. 명령줄에서 HTML 파일을 만들려면 `python -X utf8 scripts/check.py 내카드.json --format html`.
+- 서버는 `127.0.0.1`에만 열리고 인증키는 서버 안에서만 쓰입니다(화면·응답에 나오지 않음). 포트가 이미 쓰이면 `--port`로 바꾸세요.
+
+- 조회 없이 이미 만든 입력으로만 돌리려면 `python -X utf8 scripts/screen.py 입력.json --out 폴더` (예시: `curated/screening/examples/`).
+
 ## 갱신
 
 법령은 수시로 개정되므로 주기적으로 동기화하세요.
@@ -59,6 +114,7 @@ grep -rn "인허가 의제" laws/
 ```bash
 scripts/sync.sh                              # legalize-kr 최신본 반영 + 인덱스 재생성
 python3 scripts/build_consolidation_graph.py # 의제 관계 그래프 재생성
+python3 scripts/build_lawcode.py             # 인용 검사·위임 그래프 재생성 (sync.sh가 자동 실행)
 ```
 
 - 법령 추가/제외: `data/law-list.tsv` 수정 후 `scripts/sync.sh` 실행
