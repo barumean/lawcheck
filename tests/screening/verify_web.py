@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""S7 웹 화면 검증 (check 소유, 표준 라이브러리만).
+사용: python -X utf8 -I tests/screening/verify_web.py [--url http://127.0.0.1:8765] [--no-lookup-compare]
+- --url 을 주면 이미 떠 있는 서버를 시험한다(끄지 않는다). 안 주면 scripts/serve.py 를 직접 띄우고 끝나면 그 프로세스만 끈다.
+- 키는 .env 에서 메모리로만 읽어 '응답 어디에도 없는지' 비교하는 데만 쓰며 출력·저장하지 않는다.
+- 시험 주소는 공개 청사 주소만.
+검사: 정적 파일·외부 참조, /api/form, 바인딩, 키 누출, 나쁜 입력, 경로 이탈, /api/check 와 check.py 결과 동일성.
+"""
+import json, os, re, socket, subprocess, sys, time, tempfile, urllib.request, urllib.error, urllib.parse
+from pathlib import Path
+sys.stdout.reconfigure(encoding="utf-8")
+ROOT = Path(__file__).resolve().parents[2]
+RES = []
+
+def rec(name, ok, note=""):
+    RES.append((name, ok, note)); print(("PASS" if ok else "FAIL"), name, note)
+
+def secrets():
+    out = set()
+    p = ROOT / ".env"
+    if p.exists():
+        for l in p.read_text(encoding="utf8").splitlines():
+            if "=" in l and not l.lstrip().startswith("#"):
+                v = l.split("=", 1)[1].strip().strip("\"'")
+                if len(v) >= 8:
+                    out.add(v); out.add(urllib.parse.unquote(v))
+    return out
+SEC = secrets()
+def leaks(text):
+    t = text if isinstance(text, str) else text.decode("utf8", "ignore")
+    return [i for i, s in enumerate(SEC) if s in t or (len(s) >= 16 and s[:16] in t)]
+
+def req(base, path, method="GET", body=None, ctype="application/json", timeout=180):
+    data = None if body is None else (body if isinstance(body, bytes) else body.encode("utf8"))
+    r = urllib.request.Request(base + path, data=data, method=method, headers={"Content-Type": ctype} if data is not None else {})
+    try:
+        with urllib.request.urlopen(r, timeout=timeout) as x:
+            return x.status, x.read(), dict(x.headers)
+    except urllib.error.HTTPError as e:
+        try: body_ = e.read()
+        except Exception: body_ = b""  # 서버가 본문을 다 읽기 전에 오류를 보내고 연결을 닫은 경우
+        return e.code, body_, dict(e.headers)
+    except Exception as e:
+        return None, str(e).encode(), {}
+
+def alive(base):
+    s, _, _ = req(base, "/api/form", timeout=20)
+    return s == 200
+
+def start():
+    port = 18765
+    env = dict(os.environ, BROWSER="true")
+    for extra in (["--no-browser", "--port", str(port)], ["--port", str(port)], []):
+        p = subprocess.Popen([sys.executable, "-X", "utf8", "-I", str(ROOT / "scripts/serve.py")] + extra, cwd=ROOT, env=env,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        time.sleep(2.5)
+        if p.poll() is None:
+            for base in (f"http://127.0.0.1:{port}", "http://127.0.0.1:8765"):
+                if req(base, "/api/form", timeout=10)[0] == 200:
+                    return p, base
+            p.terminate()
+        else:
+            p.wait()
+    return None, None
+
+CARD = {"사업명": "시험(공개 청사 주소)", "기본.사업지주소": "서울특별시 중구 세종대로 110",
+        "답": {"공사.구분": "건축", "공사.시설": ["건축물"], "공사.건축행위": ["신축"], "공사.건축물용도": ["근린생활시설"],
+               "시행자.구분": "민간", "공사.행위": ["굴착(터파기·지하 굴착)"], "규모.부지면적_m2": 1500, "규모.연면적_m2": 3000,
+               "규모.층수": 5, "규모.높이_m": 20, "규모.길이_m": 0, "규모.굴착깊이_m": 12, "규모.공사비_억원": 12,
+               "입지.도로접함": "예", "입지.공유수면": "아니오", "이력.기존협의": "아니오", "이력.인접사업": "아니오"}}
+
+def laws_of(obj):
+    out = set()
+    def w(o):
+        if isinstance(o, dict):
+            if isinstance(o.get("법령"), str): out.add(o["법령"])
+            for v in o.values(): w(v)
+        elif isinstance(o, list):
+            for v in o: w(v)
+    w(obj); return out
+
+def main():
+    base = None; proc = None
+    if "--url" in sys.argv: base = sys.argv[sys.argv.index("--url") + 1]
+    else:
+        if not (ROOT / "scripts/serve.py").exists(): print("scripts/serve.py 없음 — project-s7 대기"); return 2
+        proc, base = start()
+        if not base: rec("서버 기동", False, "scripts/serve.py 를 띄우지 못함"); return 1
+    try:
+        run(base, proc)
+    finally:
+        if proc is not None:
+            proc.terminate()
+            try: proc.wait(10)
+            except Exception: proc.kill()
+    bad = [r for r in RES if not r[1]]
+    print(f"\n{len(RES)-len(bad)}/{len(RES)} 통과"); return 1 if bad else 0
+
+def run(base, proc):
+    # 1 정적 파일
+    s, b, h = req(base, "/")
+    rec("GET / 200 html", s == 200 and b"<html" in b.lower(), f"status={s}")
+    assets = {"/": b.decode("utf8", "ignore")}
+    for m in re.findall(r'(?:src|href)="([^"#]+)"', assets["/"]):
+        if not m.startswith(("http:", "https:", "//", "data:")):
+            s2, b2, _ = req(base, "/" + m.lstrip("/") if not m.startswith("/") else m)
+            assets[m] = b2.decode("utf8", "ignore"); rec(f"정적 {m}", s2 == 200, f"status={s2}")
+    ext = []
+    for k, t in assets.items():
+        ext += [f"{k}: {u}" for u in re.findall(r'(?:https?:)?//[A-Za-z0-9.-]+\.[a-z]{2,}[^\s"\')]*', t)
+                if "127.0.0.1" not in u and "localhost" not in u and "w3.org" not in u]
+    rec("외부(CDN) 참조 없음", not ext, "; ".join(ext[:5]))
+    rec("정적 파일에 키 없음", not any(leaks(t) for t in assets.values()))
+    # 2 /api/form
+    s, b, _ = req(base, "/api/form")
+    try: form = json.loads(b.decode("utf8"))
+    except Exception: form = None
+    items = form.get("항목") if isinstance(form, dict) else form
+    n = len(items) if isinstance(items, list) else -1
+    rec("/api/form JSON", s == 200 and n > 0, f"칸 {n}")
+    ins = {x.get("입력방식") for x in items} if isinstance(items, list) else set()
+    rec("/api/form 은 사용자 칸만", ins <= {"사용자", None} , f"입력방식 {sorted(map(str, ins))}")
+    rec("/api/form 에 키 없음", not leaks(b))
+    # 3 바인딩
+    host = socket.gethostbyname(socket.gethostname()); port = int(base.rsplit(":", 1)[1])
+    ext_ok = True
+    if not host.startswith("127."):
+        try:
+            c = socket.create_connection((host, port), timeout=3); c.close(); ext_ok = False
+        except Exception: ext_ok = True
+    rec("127.0.0.1 전용(비루프백 주소로 접속 불가)", ext_ok, f"비루프백 {host}")
+    # 4 /api/check 정상
+    t0 = time.time(); s, b, _ = req(base, "/api/check", "POST", json.dumps(CARD, ensure_ascii=False))
+    dt = time.time() - t0
+    try: r = json.loads(b.decode("utf8"))
+    except Exception: r = None
+    rec("/api/check 정상", s == 200 and isinstance(r, dict) and {"summary", "html", "md"} <= set(r), f"status={s} {dt:.0f}초 keys={sorted(r) if isinstance(r, dict) else None}")
+    if isinstance(r, dict):
+        rec("응답에 키 없음", not leaks(b))
+        h = r.get("html", "")
+        rec("결과 HTML 외부 참조 없음", not re.findall(r'<(?:script|link|img)[^>]+(?:src|href)="https?://', h))
+        rec("결과 HTML <details> 접기 포함", "<details" in h)
+    # 5 check.py 와 동일성
+    if isinstance(r, dict):
+        with tempfile.TemporaryDirectory() as td:
+            cf = Path(td) / "c.json"; cf.write_text(json.dumps(CARD, ensure_ascii=False), encoding="utf8")
+            subprocess.run([sys.executable, "-X", "utf8", "-I", str(ROOT / "scripts/check.py"), str(cf), "--out", td, "--format", "both"],
+                           cwd=ROOT, capture_output=True, timeout=300)
+            js = [p for p in Path(td).glob("*.json") if p.name != "c.json"]
+            mds = [p for p in Path(td).glob("*.md")]
+            ref = json.loads(js[0].read_text(encoding="utf8")) if js else None
+            ref_md = mds[0].read_text(encoding="utf8") if mds else ""
+        if ref is not None:
+            names = [l["법령"] for l in ref.get("법령", []) if isinstance(l, dict) and "법령" in l]
+            wmd = r.get("md", ""); whtml = r.get("html", "")
+            miss_md = [n for n in names if n not in wmd]
+            miss_html = [n for n in names if n not in whtml]
+            rec("check.py 법령 전부가 화면 md에 있음", names and not miss_md, f"check.py 법령 {len(names)}, md 누락 {miss_md[:3]}")
+            rec("check.py 법령 전부가 화면 HTML에 있음", names and not miss_html, f"HTML 누락 {miss_html[:3]}")
+            rs = (ref.get("요약") or {}) if isinstance(ref, dict) else {}
+            sm = r.get("summary") if isinstance(r.get("summary"), dict) else {}
+            common = [k for k in rs if k in sm]
+            same = {k: (sm.get(k), rs[k]) for k in common if sm.get(k) != rs[k]}
+            rec("요약 수치 동일", bool(common) and not same, f"공통 키 {len(common)} 불일치 {str(same)[:160]}")
+            norm = lambda t: re.sub(r"\s+", "", re.sub(r"걸린 초[^\n]*", "", t))  # 경과 시간 줄만 제외
+            rec("md 본문 동일(경과 시간 줄 제외)", norm(ref_md) == norm(wmd),
+                f"길이 화면 {len(wmd)} / check.py {len(ref_md)}")
+        else:
+            rec("check.py 비교", False, "check.py 결과 JSON 을 못 만듦")
+    # 6 나쁜 입력
+    bad = {
+        "빈 객체": "{}", "빈 본문": "", "깨진 JSON": "{not json", "배열": "[1,2]", "null": "null",
+        "숫자 칸에 글자": json.dumps({**CARD, "답": {**CARD["답"], "규모.연면적_m2": "가나다", "규모.층수": "다섯"}}, ensure_ascii=False),
+        "음수·거대 숫자": json.dumps({**CARD, "답": {**CARD["답"], "규모.연면적_m2": -5, "규모.층수": 1e308}}, ensure_ascii=False),
+        "긴 문자열 20만자": json.dumps({**CARD, "사업명": "가" * 200000, "기본.사업지주소": "나" * 200000}, ensure_ascii=False),
+        "깊은 중첩": "[" * 2000 + "]" * 2000,
+        "스크립트 주입": json.dumps({**CARD, "사업명": "<script>alert(1)</script>", "기본.사업지주소": ""}, ensure_ascii=False),
+        "알 수 없는 키": json.dumps({**CARD, "답": {**CARD["답"], "엉뚱.키": ["x"]}}, ensure_ascii=False),
+        "선택지 밖 값": json.dumps({**CARD, "답": {**CARD["답"], "공사.구분": "우주"}}, ensure_ascii=False),
+    }
+    for k, body in bad.items():
+        s, b, _ = req(base, "/api/check", "POST", body, timeout=240)
+        ok = (s is not None and s < 600) and alive(base)
+        if s is None and k.startswith("긴 문자열"):
+            ok = alive(base); extra0 = " (연결 끊김 — 서버 생존은 확인)"
+        extra = ""
+        if k == "스크립트 주입" and s == 200:
+            try:
+                hh = json.loads(b.decode("utf8")).get("html", "")
+                ok = ok and "<script>alert(1)</script>" not in hh; extra = " (HTML 이스케이프 확인)"
+            except Exception: pass
+        rec(f"나쁜 입력: {k}", ok, f"status={s}{extra}")
+        if s is not None and s >= 500: rec(f"  └ 5xx 대신 친절한 오류여야 함: {k}", False, b[:80].decode("utf8", "ignore"))
+    # 6b 간단 입력(S7 방향 수정)
+    simple = {"주소": "서울특별시 중구 세종대로 110", "무엇": "사무실", "예산_억원": 80}
+    s, b, _ = req(base, "/api/check", "POST", json.dumps(simple, ensure_ascii=False))
+    try: rs_ = json.loads(b.decode("utf8"))
+    except Exception: rs_ = {}
+    rec("간단 입력 /api/check 정상", s == 200 and bool(rs_.get("추정")), f"status={s}")
+    rec("간단 입력 응답에 키 없음", not leaks(b))
+    rec("추정값 표시(결과 HTML에 '추정')", "추정" in rs_.get("html", ""))
+    sb = {"예산 글자": {**simple, "예산_억원": "많이"}, "예산 음수": {**simple, "예산_억원": -3}, "예산 거대": {**simple, "예산_억원": 1e30},
+          "예산 없음": {k: v for k, v in simple.items() if k != "예산_억원"}, "무엇 모르는 값": {**simple, "무엇": "우주선"},
+          "주소 없음": {"무엇": "사무실", "예산_억원": 5}, "주소 긴 문자열": {**simple, "주소": "가" * 5000},
+          "연면적 글자": {**simple, "연면적_m2": "넓다"}, "층수 음수": {**simple, "층수": -2}, "무엇 스크립트": {**simple, "무엇": "<script>alert(1)</script>"}}
+    for k, body in sb.items():
+        s, b, _ = req(base, "/api/check", "POST", json.dumps(body, ensure_ascii=False), timeout=240)
+        ok = (s is not None and s < 500) and alive(base)
+        if k == "무엇 스크립트" and s == 200:
+            ok = ok and "<script>alert(1)</script>" not in b.decode("utf8", "ignore").replace("\\u003c", "<")
+        rec(f"간단 입력 나쁜 값: {k}", ok, f"status={s}")
+    s, b, _ = req(base, "/api/check", "POST", "{}", ctype="text/plain")
+    rec("잘못된 Content-Type", s is not None and alive(base), f"status={s}")
+    for m in ("GET", "PUT", "DELETE"):
+        s, b, _ = req(base, "/api/check", m, None if m == "GET" else "{}")
+        rec(f"/api/check {m} 처리", s is not None and s != 200 and alive(base), f"status={s}")
+    # 7 경로 이탈
+    for p in ("/../.env", "/%2e%2e/.env", "/..%2f.env", "/web/../.env", "/..\\.env", "/scripts/serve.py", "/.env", "/docs/PLAN.md", "/curated/screening/input-form.json"):
+        s, b, _ = req(base, p)
+        txt = b.decode("utf8", "ignore")
+        ok = (s != 200) and not leaks(b) and "_api=" not in txt
+        rec(f"경로 이탈/비공개 파일 거부 {p}", ok, f"status={s}")
+    rec("시험 후 서버 생존", alive(base))
+
+if __name__ == "__main__":
+    sys.exit(main())
