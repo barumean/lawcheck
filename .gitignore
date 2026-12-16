@@ -1,1 +1,12 @@
 .cache/
+__pycache__/
+*.pyc
+
+# 비밀값: API 인증키
+.env
+.env.*
+
+# 실제 API 응답이 담긴 결과(VWorld 약관: 응답 저장 금지)
+curated/screening/examples/실주소-*
+*.결과.md
+*.결과.json
