@@ -191,7 +191,7 @@ async function init() {
   $("mSimple").onclick = () => setMode("simple"); $("mDetail").onclick = () => setMode("detail");
   $("sRun").onclick = () => run({"간단": simplePayload(), "_옵션": {"행위제한": false}});
   $("detailRun").onclick = () => lastPayload && run({...lastPayload, "_옵션": {"행위제한": true}});
-  ["sAddr", "sBudget", "sArea", "sFloors", "sSite", "sLen", "sSiteC"].forEach(id => $(id).oninput = saveSimple);
+  ["sAddr", "sBiz", "sTotal", "sState", "sBudget", "sArea", "sFloors", "sSite", "sLen", "sSiteC"].forEach(id => $(id).oninput = saveSimple);
   mode = localStorage.getItem(LSMODE) || "simple";
   let okSimple = false, okForm = false, err = "";
   try {
@@ -217,12 +217,12 @@ async function init() {
 const LSSIMPLE = "lawcheck.simple.v1", LSMODE = "lawcheck.mode.v1";
 let mode = "simple", simpleOpts = null, simple = {};
 function loadSimple() { try { simple = JSON.parse(localStorage.getItem(LSSIMPLE)) || {}; } catch (e) { simple = {}; } }
-function saveSimple() { const civ = isCivil(); simple = {주소: $("sAddr").value, 무엇: simple.무엇 || "", 시행자: simple.시행자 || "", 예산_억원: $("sBudget").value, 연면적_m2: $("sArea").value, 층수: $("sFloors").value, 부지면적_m2: civ ? $("sSiteC").value : $("sSite").value, 길이_m: $("sLen").value};
+function saveSimple() { const civ = isCivil(); simple = {주소: $("sAddr").value, 무엇: simple.무엇 || "", 사업방식: $("sBiz").value, 총사업비_억원: $("sTotal").value, 국고_억원: $("sState").value, 예산_억원: $("sBudget").value, 연면적_m2: $("sArea").value, 층수: $("sFloors").value, 부지면적_m2: civ ? $("sSiteC").value : $("sSite").value, 길이_m: $("sLen").value};
   try { localStorage.setItem(LSSIMPLE, JSON.stringify(simple)); } catch (e) {} }
 function simplePayload() {
   saveSimple(); const n = (v) => (v === "" || v === undefined || v === null ? null : Number(v)), o = {"주소": String(simple.주소 || "").trim(), "무엇": simple.무엇 || ""};
-  ["예산_억원", "연면적_m2", "층수", "부지면적_m2", "길이_m"].forEach((k) => { const v = n(simple[k]); if (v !== null && !isNaN(v)) o[k] = v; });
-  if (simple.시행자) o["시행자"] = simple.시행자;
+  ["예산_억원", "총사업비_억원", "국고_억원", "연면적_m2", "층수", "부지면적_m2", "길이_m"].forEach((k) => { const v = n(simple[k]); if (v !== null && !isNaN(v)) o[k] = v; });
+  o["사업방식"] = simple.사업방식 || "모름";
   return o;
 }
 function isCivil() { const o = ((simpleOpts && simpleOpts["무엇"]) || []).find(x => x.id === simple.무엇); return !!o && o["구분"] === "토목"; }
@@ -231,7 +231,10 @@ function buildSimple() {
   loadSimple();
   $("sAddr").value = simple.주소 || ""; $("sBudget").value = simple.예산_억원 ?? ""; $("sArea").value = simple.연면적_m2 ?? ""; $("sFloors").value = simple.층수 ?? ""; $("sSite").value = simple.부지면적_m2 ?? "";
   $("sLen").value = simple.길이_m ?? ""; $("sSiteC").value = simple.부지면적_m2 ?? "";
-  document.querySelectorAll('input[name="owner"]').forEach(r => { r.checked = simple.시행자 === r.value; r.onchange = () => { simple.시행자 = r.value; saveSimple(); }; });
+  const biz = $("sBiz"); biz.replaceChildren(...(simpleOpts["사업방식"] || ["모름"]).map((v) => el("option", {value: v, text: v})));
+  biz.value = simple.사업방식 || (simple.시행자 === "민간" ? "민간 자체사업" : "모름");   // 이전 '발주' 저장값 호환
+  if (!biz.value) biz.value = "모름";
+  $("sTotal").value = simple.총사업비_억원 ?? ""; $("sState").value = simple.국고_억원 ?? "";
   const w = $("sWhat"); w.replaceChildren();
   const groups = {};
   (simpleOpts["무엇"] || []).forEach((o) => { (groups[o["묶음"] || "기타"] = groups[o["묶음"] || "기타"] || []).push(o); });

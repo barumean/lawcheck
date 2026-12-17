@@ -30,7 +30,10 @@
       <div class="field"><label class="q" for="sBudget">③ 예산</label>
         <p class="help">공사비 기준. 모르면 공란</p>
         <div class="num"><input type="number" id="sBudget" min="0" step="any" placeholder="예: 5"><span>억원</span></div></div>
-      <details class="field more"><summary>④ 아는 규모 (선택)</summary>
+      <div class="field"><label class="q" for="sBiz">④ 사업방식</label>
+        <p class="help">모르면 '모름'. 재정사업·민간투자 관련 절차를 함께 검토</p>
+        <select id="sBiz"></select></div>
+      <details class="field more"><summary>⑤ 아는 규모 (선택)</summary>
         <div class="grid3" id="moreB">
           <label>연면적<div class="num"><input type="number" id="sArea" min="0" step="any"><span>㎡</span></div></label>
           <label>층수<div class="num"><input type="number" id="sFloors" min="0" step="1"><span>층</span></div></label>
@@ -39,7 +42,10 @@
         <div class="grid3" id="moreC" hidden>
           <label>길이<div class="num"><input type="number" id="sLen" min="0" step="any"><span>m</span></div></label>
           <label>사업 면적<div class="num"><input type="number" id="sSiteC" min="0" step="any"><span>㎡</span></div></label>
-          <label>발주<div class="radios"><label><input type="radio" name="owner" value="공공">공공</label><label><input type="radio" name="owner" value="민간">민간</label></div></label>
+        </div>
+        <div class="grid3">
+          <label>총사업비<div class="num"><input type="number" id="sTotal" min="0" step="any" placeholder="공란이면 예산"><span>억원</span></div></label>
+          <label>국가 재정지원<div class="num"><input type="number" id="sState" min="0" step="any"><span>억원</span></div></label>
         </div>
       </details>
       <div class="nav"><span></span><button type="button" id="sRun" class="primary">검토</button></div>

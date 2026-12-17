@@ -9,10 +9,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import importlib.util
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from common import norm  # noqa: E402
 spec = importlib.util.spec_from_file_location("mil", Path(__file__).resolve().parent / "make_independent_list.py")
 mil = importlib.util.module_from_spec(spec); spec.loader.exec_module(mil)
-
-def norm(s): return re.sub(r"[\s·ㆍ・,()]", "", s)
 
 def load_factors():
     items = []

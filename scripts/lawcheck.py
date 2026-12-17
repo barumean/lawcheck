@@ -655,6 +655,9 @@ def judge_eia(D, card, missing):
                 "비고확인": b3_remarks(D), "사유": reason, "협의요청시기_원문": node_trace(D, n), "검토상태": review_tag(D, tid)}
     # 모두 비대상 — 비대상 단정 게이트
     ok, why = gate_history(card)
+    if card.get("행위") is None:   # 모름 ≠ 행위 없음: 비대상 단정 금지
+        missing.add("행위")
+        ok, why = False, "카드의 행위가 미기재(모름)라 별표3 다른 호 해당 여부를 확인할 수 없음"
     scope = card.get("행위") or []
     out_scope = [a for a in scope if a in ("산지전용", "농지전용", "벌채")]
     allnodes = [r for x in results for r in x[2]]
@@ -694,7 +697,11 @@ def judge_small(D, card, eia, missing):
     if lu is None and zs is None:
         missing.add("입지.용도지역")
         return {"판정": "확인 필요", "근거": base, "비교": "", "원문": "", "비고확인": [], "사유": "용도지역·구역 정보가 없어 별표4의 지역별 기준을 적용할 수 없다", "검토상태": tag}
-    if any(x in (card.get("행위") or []) for x in ("산지전용", "벌채")):
+    if card.get("행위") is None:
+        missing.add("행위")
+        return {"판정": "확인 필요", "근거": base, "비교": "", "원문": "", "비고확인": [],
+                "사유": "카드의 행위가 미기재(모름) — 산지전용 등 별표4 다른 호의 적용 여부를 확인할 수 없다", "검토상태": tag}
+    if any(x in card["행위"] for x in ("산지전용", "벌채")):
         return {"판정": "확인 필요", "근거": "env-eia-b4:4./가., env-eia-b4:4./나., env-eia-b4:비고:8.", "비교": "", "원문": "", "비고확인": rem,
                 "사유": "산지전용 수반 — 별표4 제4호(산지)와 비고 8의 적용 구분을 확인해야 한다", "검토상태": tag}
     total = cget(card, "규모.부지면적_m2")
@@ -1049,12 +1056,14 @@ def build_separate(D, card, deems, mains, missing, confirm):
     out, merged = [], {}
     has_deem_parent = any(d["호"] for d in deems)
     unk_fields = set()
+    unk_names = []   # 값이 없어 평가하지 못한 인허가
     acts = card.get("행위") or []
     for tr in D.triggers:
         m = set()
         r = match_when(tr["when"], card, m)
         if r is None:
             unk_fields |= m
+            unk_names.append(tr["인허가"])
             continue
         if r is False:
             continue
@@ -1104,7 +1113,8 @@ def build_separate(D, card, deems, mains, missing, confirm):
         out.append(item)
     if unk_fields:
         missing |= unk_fields
-        confirm.append({"항목": "별도 인허가 판정에 필요한 카드 값: " + ", ".join(sorted(unk_fields)), "사유": "해당 값이 null이라 일부 행위·구역 트리거(별도 인허가 후보)를 평가하지 못했다", "확인방법": "카드 보완"})
+        names = [n for n in dict.fromkeys(unk_names) if n not in {o["인허가"] for o in out}]
+        confirm.append({"항목": "별도 인허가 판정에 필요한 카드 값: " + ", ".join(sorted(unk_fields)), "사유": "해당 값이 null이라 일부 행위·구역 트리거(별도 인허가 후보)를 평가하지 못했다" + (" — 평가하지 못한 인허가(해당 여부 확인 필요): " + ", ".join(names) if names else ""), "확인방법": "카드 보완"})
     for d in deems:
         for h in d["호"]:
             h["카드관련"] = [tid for (mp, hn), ids in merged.items() if mp == d["모조항"] and hn == h["호"] for tid in ids]

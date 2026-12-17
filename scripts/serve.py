@@ -11,7 +11,7 @@
   POST /api/check    카드 JSON → {"summary", "html", "html_page", "md", "추정", "notes", "상태"}
                      [기본] 간단 입력 {"주소","무엇을","예산_억원","더_알면":{"연면적_m2","층수","부지면적_m2"}} →
                             estimate.py 로 전체 카드 추정 → 입지 조회 → 스크리닝 (결과 맨 위에 '이렇게 추정했습니다')
-                     [자세히] 아래 18칸 카드
+                     [자세히] 아래 상세 카드
                      카드: card-template.json 형식({"사업명","기본.사업지주소","답":{…}}) 또는 키를 최상위에 평평하게.
                      선택 옵션: {"_옵션": {"조회": true, "행위제한": true}} (기본 둘 다 true)
 
@@ -147,9 +147,14 @@ def clean_simple(obj):
             more[k] = n
     simple = {"사업명": text(obj.get("사업명"), 200), "주소": text(obj.get("주소", obj.get("기본.사업지주소"))),
               "무엇": what, "예산_억원": number(obj.get("예산_억원"), "예산_억원"), "더_알면": more}
-    sh = obj.get("시행자")
-    if isinstance(sh, str) and sh.strip():
-        simple["시행자"] = sh.strip()[:40]
+    for k in ("시행자", "사업방식"):
+        v = obj.get(k)
+        if isinstance(v, str) and v.strip():
+            simple[k] = v.strip()[:40]
+    for k in ("총사업비_억원", "국고_억원"):
+        n = number(obj.get(k), k)
+        if n is not None:
+            simple[k] = n
     if not simple["무엇"]:
         return None, "'무엇을' 선택 필요"
     # 간단 입력은 행위제한(호출 12회 이상, 수십 초)을 기본 생략 — _옵션.행위제한=true 일 때만 조회
@@ -176,6 +181,7 @@ def run_check(body):
         return pack(r, notes, info["msgs"]), None
     form = json.loads(FORM.read_text(encoding="utf-8"))
     allowed = {i["키"]: i.get("유형") for i in form["항목"] if i.get("입력방식") == "사용자"}
+    allowed["시행자.구분"] = "선택1"   # 이전 화면·카드 호환
     card, info = clean_card(body, allowed)
     if card is None:
         return None, info

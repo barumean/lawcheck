@@ -251,8 +251,8 @@ def parse_act_xml(xml_text):
         out["지역지구"].append(z)
     return out
 
-ACT_URL = "http://apis.data.go.kr/1613000/arLandUseInfoService/DTarLandUseInfo"
-LUN_URL = "http://apis.data.go.kr/1613000/arLandUseInfoService/DTsearchLunCd"
+ACT_URL = "https://apis.data.go.kr/1613000/arLandUseInfoService/DTarLandUseInfo"
+LUN_URL = "https://apis.data.go.kr/1613000/arLandUseInfoService/DTsearchLunCd"
 
 def act_restrictions(area_cd, ucodes, land_use, raw_key=None, http=http_text):
     """행위제한정보(토지이음): 시군구코드 + 지역지구코드(들) + 토지이용행위명 → 가능여부·조건·근거 법령.

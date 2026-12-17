@@ -16,14 +16,10 @@ import json
 import re
 import sys
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[0]))
+from common import norm  # noqa: E402
 
 DOT = "[ㆍ·・]"
-
-
-def norm(s):
-    s = re.sub(r"[ㆍ·・]", "", s)
-    s = re.sub(r"[\s　]", "", s)
-    return re.sub(r"[「」『』()（）\[\]<>,.]", "", s)
 
 
 def load_laws(root):

@@ -24,14 +24,11 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[0]))
+from common import norm  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 SC = HERE / "scenarios"
-
-
-def norm(s):
-    s = re.sub(r"[ㆍ·・]", "", str(s))
-    return re.sub(r"[\s　「」()（）]", "", s)
 
 
 def load_expected():

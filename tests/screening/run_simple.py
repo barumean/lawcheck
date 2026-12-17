@@ -4,9 +4,10 @@
 """
 import json, subprocess, sys, tempfile, importlib.util, re, urllib.request
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from common import norm  # noqa: E402
 sys.stdout.reconfigure(encoding="utf-8")
 ROOT = Path(__file__).resolve().parents[2]; H = Path(__file__).resolve().parent; C = H / "cases" / "simple"
-def norm(s): return re.sub(r"[\s·ㆍ・「」,()]", "", s)
 spec = importlib.util.spec_from_file_location("est", ROOT / "scripts/estimate.py"); est = importlib.util.module_from_spec(spec); spec.loader.exec_module(est)
 sc = importlib.util.spec_from_file_location("sc", H / "score_cases.py"); score = importlib.util.module_from_spec(sc); sc.loader.exec_module(score)
 FORM = json.loads((ROOT / "curated/screening/input-form.json").read_text(encoding="utf8"))["항목"]
@@ -34,15 +35,17 @@ for f in sorted((C / "inputs").glob("[ST]*.json")):
             out = [p for p in Path(td).glob("*.json") if p.name != "c.json"]
             body = json.loads(out[0].read_text(encoding="utf8")) if out else {}
         summ = body.get("요약", {})
-    laws, arts = set(), set(); score.collect(body, laws, arts)
+    laws = set(score.collect(body))
     if web: laws = {norm(res.get("md", ""))}  # 웹 응답에는 구조화 법령 목록이 없어 md 본문 포함 여부로 본다
     miss = []
     for r_ in ans["반드시_나와야_함"]:
         if web and r_.get("입지의존"): continue  # 실주소 조회에서는 입지가 실제 값이라 가정 입지 의존 요구는 제외
         tot += 1; nl = norm(r_["법령"])
-        if any(nl == x or nl in x or (not web and x in nl) for x in laws): ok += 1
+        if (nl in next(iter(laws), "") if web else nl in laws): ok += 1
         else: miss.append(r_["법령"] + " " + r_["조문"])
     rows.append((sid, inp["문장"][:26], summ.get("법령수"), summ.get("해당_법령"), summ.get("꼭확인_법령"), summ.get("입력확인_법령"), summ.get("공통_법령"), summ.get("첫화면_법령"), miss))
 print("| 사례 | 문장 | 법령 | 해당 | 꼭 확인 | 입력 확인 | 공통 | 첫화면 | 빠짐 |\n|---|---|---|---|---|---|---|---|---|")
 for r_ in rows: print("|", " | ".join(str(x) if not isinstance(x, list) else (", ".join(x) or "0") for x in r_), "|")
 print(f"\n요구 {tot}건 중 {ok}건 포함, 빠짐 {tot-ok}건")
+if "--strict" in sys.argv and ok < tot:
+    sys.exit(1)

@@ -9,6 +9,8 @@ laws/ 수록 여부는 이 스크립트가 디렉터리 이름으로 판정해 �
 import re
 import sys
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from common import norm  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = Path(__file__).resolve().parent / "independent-list.md"
@@ -164,10 +166,6 @@ L = [
 def laws_present():
     names = {p.name for p in (ROOT / "laws").iterdir() if p.is_dir()}
     return names
-
-
-def norm(s):
-    return re.sub(r"[\s·ㆍ,]", "", s)
 
 
 def presence(name, have):
