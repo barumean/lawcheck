@@ -15,6 +15,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 LAWS = ROOT / "data" / "laws.json"
 OUT = ROOT / "curated" / "screening" / "law-status.json"
+# 판본의 시행일자는 지났지만 더 늦게 시행되는 개정이 본문에 이미 반영된 파일: 제목 → 그 개정의 시행일
+PREAPPLIED = {
+    "산림자원의 조성 및 관리에 관한 법률": "2027-05-13",   # 법률 제21621호: 제9조 삭제 등(임도법 분리)
+}
 
 
 def build(laws, base):
@@ -28,6 +32,9 @@ def build(laws, base):
             except ValueError:
                 unknown.append(name)
                 continue
+            later = PREAPPLIED.get(name)
+            if later and date.fromisoformat(later) > base:
+                eff = date.fromisoformat(later)
             res[name] = {"시행일": eff.isoformat(), "시행예정": eff > base}
     return {"기준일": base.isoformat(), "법령": dict(sorted(res.items()))}, unknown
 

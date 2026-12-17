@@ -45,3 +45,9 @@ table.sum{width:100%;border-collapse:collapse;font-size:14px;background:#fff}tab
 .opts.what small{color:var(--mute);font-size:12px}.opts.what b{font-size:15px}
 .more summary{cursor:pointer;font-weight:700}.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-top:8px}.grid3 label{font-size:14px}
 .grp{margin:14px 0 6px;font-size:14px;color:var(--mute)}.grp:first-child{margin-top:0}
+#jodlg{width:min(720px,94vw);max-height:85vh;border:1px solid var(--line);border-radius:10px;padding:1em 1.2em}
+#jodlg::backdrop{background:rgba(0,0,0,.4)}
+.johead{display:flex;justify-content:space-between;align-items:center;gap:1em}.johead h3{margin:0;font-size:1.05em}
+#joBody{white-space:pre-wrap;max-height:60vh;overflow:auto;line-height:1.6;margin:.8em 0;border-top:1px solid var(--line);padding-top:.8em}
+.jowarn{border:1px solid #c53030;background:#fff5f5;color:#9b2c2c;border-radius:6px;padding:.5em .8em}
+#joLink.strong{display:inline-block;font-weight:700;border:2px solid #2b6cb0;border-radius:6px;padding:.3em .8em}

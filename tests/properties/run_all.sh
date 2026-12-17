@@ -13,6 +13,8 @@ run sh tests/screening/run_cases.sh inputs-full "$tmp/full"
 run python -X utf8 -I tests/screening/run_simple.py --strict
 run python -X utf8 -I tests/screening/run_s10.py --strict
 run python -X utf8 -I tests/screening/run_s10.py s11 --strict
+run python -X utf8 -I tests/screening/run_s12.py --strict
+run python -X utf8 -I tests/screening/check_links.py
 run python -X utf8 -I tests/properties/boundary.py
 run python -X utf8 -I tests/properties/screening_unknown.py
 run python -X utf8 -I tests/properties/engine_unknown.py

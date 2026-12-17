@@ -121,6 +121,8 @@ def from_simple(simple):
     if not isinstance(card, dict) or not isinstance(info, dict):
         raise SimpleUnavailable("간단 입력 변환 결과 오류")
     card = dict(card)
+    if s.get("세부유형"):
+        card["답"] = {**card.get("답", {}), "공사.세부유형": list(s["세부유형"])}
     card["추정"] = {"항목": [], "가정": estimate_lines3(card, info)}
     return card
 

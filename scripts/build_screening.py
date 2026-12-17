@@ -168,11 +168,16 @@ DERIVED = [
 ]
 NONINPUT = {"규모.기타(원문 확인)": "규모기준을 원문에서 확인해야 하는 항목(입력 아님)"}
 
+# 시설 세부 유형(근거법 구분): 목록은 simple-map.json
+_SUB = [x["값"] for x in json.load(open(os.path.join(ROOT, "curated", "screening", "simple-map.json"), encoding="utf-8")).get("세부유형", [])]
+SPEC_ROWS.insert(next(i for i, r in enumerate(SPEC_ROWS) if r[0] == "공사.시설") + 1,
+                 ("공사.세부유형","기본","복수","시설의 세부 유형(근거법 구분, 모름 가능)",_SUB,"사업계획서·노선 지정·도시계획 고시",["토목","건축"],False,"세부 유형에 따라 추진법령과 의제가 다름. 모르면 후보 전부 표시"))
+
 for _i, _r in enumerate(SPEC_ROWS):
     if _r[2] in ("선택1", "복수") and DK not in _r[4] and NONE not in _r[4]:
         SPEC_ROWS[_i] = _r[:4] + (list(_r[4]) + [DK],) + _r[5:]
 # v2: 사용자가 채우는 칸 (나머지 입지는 주소로 자동 조회, 조회 안 되면 모름)
-USER_ASK = ["기본.사업지주소","공사.구분","공사.시설","공사.건축행위","공사.건축물용도","공사.행위","공사.사업방식",
+USER_ASK = ["기본.사업지주소","공사.구분","공사.시설","공사.세부유형","공사.건축행위","공사.건축물용도","공사.행위","공사.사업방식",
             "규모.부지면적_m2","규모.연면적_m2","규모.층수","규모.높이_m","규모.굴착깊이_m","규모.길이_m","규모.공사비_억원","규모.총사업비_억원","규모.국고_억원",
             "입지.공유수면","입지.도로접함","이력.기존협의","이력.인접사업"]
 FROM_ADDR = ["기본.소재지_시도","기본.소재지_시군구"]
@@ -441,6 +446,7 @@ def merge(files):
             "원문": uniq([x.get("원문", "") for x in xs]),
             "비고": uniq([x.get("비고", "") for x in xs]),
             "출처": [x["id"] for x in xs],
+            "단계": next((x["단계"] for x in xs if x.get("단계")), ""),
         })
     return raw, merged
 
@@ -500,10 +506,38 @@ def apply_refine(merged):
                     it["묶음"] = g; break
     return [it for it in merged if it["id"] not in drop], log
 
+STAGES = ["기획·타당성", "설계·인허가", "착공 전", "시공 중", "준공·유지관리"]
+# 요인에 '단계'가 없을 때: 인허가 이름(첫 번째)에 위에서부터 먼저 맞는 규칙. 어느 것도 아니면 설계·인허가(허가·행위제한·평가)
+STAGE_RULES = [
+    ("기획·타당성", r"^기획:|전략환경|예비타당성|투자심사|지방재정 타당성|타당성 조사|건축기획|사업계획 사전검토|민간투자대상사업|민간부문 사업제안|적격성|시설사업기본계획|계획단계|사전영향협의|노선의 지정|항만배후지역 지정|어항배후지역"),
+    ("설계·인허가", r"^설계:|^설계·발주:|^발주:|설계단계|설계의|산업안전보건관리비"),
+    ("준공·유지관리", r"^준공:|^사후:|^유지관리:|^설계·준공:|안전점검·유지관리|사용승인$|^건축물 사용승인|사용전검사|승강기 설치신고|개발부담금"),
+    ("기획·타당성", r"지표조사|영향진단|역사문화환경|문화유산.*현상변경"),
+    ("착공 전", r"^착공 전:|착공신고|해체|멸실신고|감리자 지정|안전관리계획|품질관리계획|유해위험방지계획서|비산먼지|특정공사 사전신고|건설폐기물 처리|매설상황|소방안전관리자|도로공사 신고|굴착행위 신고|건설업 등록|시공자 제한|공사계획 인가|안전관리 예치금"),
+    ("시공 중", r"^시공:|^발주·시공:|시공단계|발견신고|중대재해|안전보건 확보의무|오염토양|사업장폐기물|임시소방|차량 운행|대지 안전조치"),
+]
+
+
+def stage_of(it):
+    if it.get("단계") in STAGES:
+        return it["단계"]
+    name = (it.get("인허가") or [""])[0]
+    return next((s for s, pat in STAGE_RULES if re.search(pat, name)), "설계·인허가")
+
+
+# 영향평가·영향진단 성격의 협의·심의(결과의 '영향평가' 구역)
+ASSESS = r"영향평가|영향진단|현상변경|지하안전평가|지표조사|교육환경평가|에너지사용계획|경관위원회 심의|경관 심의|해상교통안전진단|전파영향|재난영향|교통시설안전진단|해양이용협의|자연경관영향|광역교통 개선대책"
+
+
 def main():
     files = sorted(glob.glob(os.path.join(FAC, "*.json")))
     raw, merged = merge(files)
     merged, REFINE_LOG = apply_refine(merged)
+    path = os.path.join(FAC, "영향평가.json")   # 이 파일의 요인은 모두 영향평가 구역
+    assess_ids = {x["id"] for x in json.load(open(path, encoding="utf-8"))["항목"]} if os.path.exists(path) else set()
+    for it in merged:
+        it["단계"] = stage_of(it)
+        it["영향평가"] = bool(re.search(ASSESS, " ".join(it["인허가"])) or assess_ids & set(it["출처"]))
     # 법령 이름 vs laws/ 디렉터리 대조
     laws_dir = os.path.join(ROOT, "laws")
     dirs = {law_key(d) for d in os.listdir(laws_dir)} if os.path.isdir(laws_dir) else set()
@@ -514,7 +548,7 @@ def main():
         if k not in SPEC and k not in NONINPUT: problems.append(f"양식에 없는 키: {k}")
     unused = [k for k in SPEC if k not in uk and SPEC[k]["영역"] not in ("기본",) and k not in ("기본.소재지_시도","기본.소재지_시군구")]
     # 질문 항목 중 연결 0
-    unused = [k for k in unused if k not in ('공사.안전관리계획대상','공사.품질관리계획대상','공사.비점오염유발사업','파생.수도권','파생.과밀억제권역','입지.국공유지','규모.국고_억원','공사.산안_발주자조치대상')]
+    unused = [k for k in unused if k not in ('공사.안전관리계획대상','공사.품질관리계획대상','공사.비점오염유발사업','파생.수도권','파생.과밀억제권역','입지.국공유지','규모.국고_억원','공사.산안_발주자조치대상','공사.세부유형')]   # 세부유형은 추진법령 후보에만 쓴다
     for k in unused: problems.append(f"연결된 법 없음(양식 항목): {k}")
     laws_per = {k: len({it["법령"] for it in merged if it["id"] in ids}) for k, ids in uk.items()}
     # 선택지 검증

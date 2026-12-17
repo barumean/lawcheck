@@ -27,6 +27,9 @@
         <input type="text" id="sAddr" maxlength="300" placeholder="예: 서울특별시 중구 세종대로 110"></div>
       <div class="field"><label class="q">② 대상<span class="req">*</span></label>
         <div id="sWhat"></div></div>
+      <div class="field" id="sSubField" hidden><label class="q">세부 유형</label>
+        <p class="help">근거법이 다르면 추진법령이 달라짐. 모르면 선택하지 않음</p>
+        <div id="sSub" class="opts"></div></div>
       <div class="field"><label class="q" for="sBudget">③ 예산</label>
         <p class="help">공사비 기준. 모르면 공란</p>
         <div class="num"><input type="number" id="sBudget" min="0" step="any" placeholder="예: 5"><span>억원</span></div></div>
@@ -91,6 +94,12 @@
     <iframe id="frame" title="검토 결과" sandbox="allow-same-origin"></iframe>
   </section>
 </main>
+<dialog id="jodlg">
+  <div class="johead"><h3 id="joTitle"></h3><button type="button" id="joClose" class="ghost">닫기</button></div>
+  <p id="joWarn" class="jowarn" hidden></p>
+  <div id="joBody"></div>
+  <p><a id="joLink" target="_blank" rel="noopener noreferrer">법제처에서 보기</a></p>
+</dialog>
 <script src="app.js"></script>
 </body>
 </html>

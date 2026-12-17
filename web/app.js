@@ -50,7 +50,11 @@ function field(it) {
   const hp = el("p", {class: "help"}, h.join(" "));
   if (it["확인처"]) { hp.append(hp.textContent ? " " : ""); hp.append(el("b", {text: `확인처: ${it["확인처"]}`})); }
   if (hp.textContent) box.append(hp);
-  const opts = it["선택지"] || [];
+  let opts = it["선택지"] || [];
+  if (it["선택지_시설"]) {   // 세부 유형: 고른 시설의 것만
+    const fac = arr(answers["공사.시설"]);
+    opts = opts.filter(o => o === "모름" || (it["선택지_시설"][o] || []).some(f => fac.includes(f)));
+  }
   const cur = answers[k];
   if (t === "텍스트") {
     const i = el("input", {type: "text", maxlength: "300", placeholder: k === "기본.사업지주소" ? "예: 서울특별시 중구 세종대로 110" : ""});
@@ -83,10 +87,23 @@ function field(it) {
   }
   return box;
 }
-function set(k, v) { answers[k] = v; save(); refresh(false); }
+function set(k, v) {
+  answers[k] = v;
+  if (k === "공사.시설") rebuildSubType();
+  save(); refresh(false);
+}
+function rebuildSubType() {
+  const it = items.find(i => i["선택지_시설"]); if (!it) return;
+  const fac = arr(answers["공사.시설"]), key = it["키"];
+  answers[key] = arr(answers[key]).filter(o => o === "모름" || (it["선택지_시설"][o] || []).some(f => fac.includes(f)));
+  const old = document.querySelector(`#form .field[data-key="${key}"]`);
+  if (old) old.replaceWith(field(it));
+}
 
 /* 공사 구분에 따라 건축/토목 전용 칸 보이기 */
 function visible(it) {
+  if (it["선택지_시설"] && !Object.values(it["선택지_시설"]).some(s => s.some(f => arr(answers["공사.시설"]).includes(f) && f !== "교량" && f !== "터널"))
+      && !arr(answers["공사.시설"]).some(f => f === "교량" || f === "터널")) return false;
   const g = arr(answers["공사.구분"])[0];
   const cat = it["공사구분"] || [];
   if (!cat.length || cat.length > 1 || !g || g === "둘 다" || g === "모름") return true;
@@ -170,11 +187,43 @@ function showResult(d) {
   Object.keys(SUMMARY_LABEL).forEach((k) => { if (s[k] !== undefined && typeof s[k] !== "object") sumcards.append(el("div", {class: "sc"}, el("b", {text: String(s[k])}), el("span", {text: SUMMARY_LABEL[k]}))); });
   const notes = arr(d.notes || d.안내);
   if (notes.length) showNotice($("rnotes"), notes.map(n => el("div", {text: String(n)}))); else $("rnotes").hidden = true;
-  const f = $("frame"); f.srcdoc = d.html || "<p>표시할 결과 HTML이 없습니다. md 저장으로 받아 보세요.</p>";
-  f.onload = () => { try { f.style.height = (f.contentDocument.documentElement.scrollHeight + 20) + "px"; } catch (e) {} };
+  const f = $("frame"); f.srcdoc = d.html || "<p>표시할 결과 HTML 없음. md 저장으로 확인.</p>";
+  f.onload = () => {
+    try {
+      const doc = f.contentDocument, fit = () => { f.style.height = "0"; f.style.height = (doc.documentElement.scrollHeight + 20) + "px"; };
+      fit();
+      doc.addEventListener("toggle", fit, true);   // 접고 펼 때 높이 다시 맞춤
+      doc.addEventListener("click", (ev) => {
+        const a = ev.target.closest && ev.target.closest("a.jo");
+        if (a) { ev.preventDefault(); openArticle(a.dataset.law, a.dataset.jo, a.href); }
+      });
+    } catch (e) { /* 프레임 접근 불가: 링크 기본 동작 */ }
+  };
   const quick = lastPayload && lastPayload["간단"] && lastPayload["_옵션"] && lastPayload["_옵션"]["행위제한"] === false;
   $("detailRun").hidden = !quick;
   $("result").hidden = false; window.scrollTo(0, 0);
+}
+
+/* ───── 조문 팝업: 로컬 원문 + 법제처 링크 ───── */
+async function openArticle(law, jo, url) {
+  const dlg = $("jodlg");
+  $("joTitle").textContent = `${law} ${jo}`;
+  $("joBody").textContent = "불러오는 중";
+  $("joWarn").hidden = true; $("joLink").classList.remove("strong"); $("joLink").textContent = "법제처에서 보기";
+  $("joLink").href = url;
+  if (!dlg.open) dlg.showModal();
+  try {
+    const r = await fetch(`/api/article?law=${encodeURIComponent(law)}&jo=${encodeURIComponent(jo)}`);
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || "조문을 읽지 못함");
+    $("joTitle").textContent = `${d["법령"]} ${d["조"]}${d["제목"] ? ` (${d["제목"]})` : ""}`;
+    $("joBody").textContent = d["삭제"] ? `삭제된 조(원문 인용 그대로)\n${d["본문"]}` : d["본문"];
+    if (d["경고"]) {
+      $("joWarn").textContent = d["경고"]; $("joWarn").hidden = false;
+      $("joLink").classList.add("strong"); $("joLink").textContent = "법제처 현행 조문 보기";
+    }
+    $("joBody").scrollTop = 0;
+  } catch (e) { $("joBody").textContent = String(e.message || e); }
 }
 
 /* ───── 시작 ───── */
@@ -185,6 +234,7 @@ async function init() {
   $("ul").onchange = (e) => { const f = e.target.files[0]; if (!f) return; const r = new FileReader();
     r.onload = () => { try { fromForm(JSON.parse(r.result)); go(0); } catch (x) { alert("입력값 파일 읽기 실패: " + x.message); } }; r.readAsText(f); e.target.value = ""; };
   $("clear").onclick = () => { if (confirm("입력을 모두 지울까요?")) { answers = {}; step = 0; save(); build(); } };
+  $("joClose").onclick = () => $("jodlg").close();
   $("mdsave").onclick = () => lastResult && download("검토결과.md", lastResult.md || "", "text/markdown");
   $("print").onclick = () => window.print();
   $("back").onclick = () => { $("result").hidden = true; setMode(mode); };
@@ -217,12 +267,27 @@ async function init() {
 const LSSIMPLE = "lawcheck.simple.v1", LSMODE = "lawcheck.mode.v1";
 let mode = "simple", simpleOpts = null, simple = {};
 function loadSimple() { try { simple = JSON.parse(localStorage.getItem(LSSIMPLE)) || {}; } catch (e) { simple = {}; } }
-function saveSimple() { const civ = isCivil(); simple = {주소: $("sAddr").value, 무엇: simple.무엇 || "", 사업방식: $("sBiz").value, 총사업비_억원: $("sTotal").value, 국고_억원: $("sState").value, 예산_억원: $("sBudget").value, 연면적_m2: $("sArea").value, 층수: $("sFloors").value, 부지면적_m2: civ ? $("sSiteC").value : $("sSite").value, 길이_m: $("sLen").value};
+function subTypes() {   // 고른 대상의 시설에 해당하는 세부 유형
+  const w = ((simpleOpts && simpleOpts["무엇"]) || []).find(x => x.id === simple.무엇), fac = (w && w["시설"]) || [];
+  return ((simpleOpts && simpleOpts["세부유형"]) || []).filter(t => t["시설"].some(f => fac.includes(f)));
+}
+function showSubTypes() {
+  const list = subTypes(), box = $("sSub");
+  $("sSubField").hidden = !list.length;
+  simple.세부유형 = arr(simple.세부유형).filter(v => list.some(t => t["값"] === v));
+  box.replaceChildren(...list.map((t) => {
+    const c = el("input", {type: "checkbox", value: t["값"]}); c.checked = simple.세부유형.includes(t["값"]);
+    c.onchange = () => { simple.세부유형 = arr(simple.세부유형).filter(x => x !== t["값"]).concat(c.checked ? [t["값"]] : []); saveSimple(); };
+    return el("label", {}, c, el("span", {text: t["값"]}));
+  }));
+}
+function saveSimple() { const civ = isCivil(); simple = {세부유형: simple.세부유형 || [], 주소: $("sAddr").value, 무엇: simple.무엇 || "", 사업방식: $("sBiz").value, 총사업비_억원: $("sTotal").value, 국고_억원: $("sState").value, 예산_억원: $("sBudget").value, 연면적_m2: $("sArea").value, 층수: $("sFloors").value, 부지면적_m2: civ ? $("sSiteC").value : $("sSite").value, 길이_m: $("sLen").value};
   try { localStorage.setItem(LSSIMPLE, JSON.stringify(simple)); } catch (e) {} }
 function simplePayload() {
   saveSimple(); const n = (v) => (v === "" || v === undefined || v === null ? null : Number(v)), o = {"주소": String(simple.주소 || "").trim(), "무엇": simple.무엇 || ""};
   ["예산_억원", "총사업비_억원", "국고_억원", "연면적_m2", "층수", "부지면적_m2", "길이_m"].forEach((k) => { const v = n(simple[k]); if (v !== null && !isNaN(v)) o[k] = v; });
   o["사업방식"] = simple.사업방식 || "모름";
+  if (arr(simple.세부유형).length) o["세부유형"] = simple.세부유형;
   return o;
 }
 function isCivil() { const o = ((simpleOpts && simpleOpts["무엇"]) || []).find(x => x.id === simple.무엇); return !!o && o["구분"] === "토목"; }
@@ -242,12 +307,12 @@ function buildSimple() {
     const box = el("div", {class: "opts what"});
     groups[g].forEach((o) => {
       const r = el("input", {type: "radio", name: "what", value: o.id}); r.checked = simple.무엇 === o.id;
-      r.onchange = () => { simple.무엇 = o.id; saveSimple(); showMore(); };
+      r.onchange = () => { simple.무엇 = o.id; showSubTypes(); saveSimple(); showMore(); };
       box.append(el("label", {}, r, el("b", {text: o.라벨}), el("small", {text: o.설명 || ""})));
     });
     w.append(el("h4", {class: "grp", text: g}), box);
   });
-  showMore();
+  showSubTypes(); showMore();
 }
 function setMode(m) {
   mode = m; try { localStorage.setItem(LSMODE, m); } catch (e) {}

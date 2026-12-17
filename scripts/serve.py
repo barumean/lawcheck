@@ -7,6 +7,7 @@
   GET  /             web/index.html (없으면 안내 페이지)
   GET  /<파일>       web/ 안의 정적 파일(app.js, style.css …)
   GET  /api/simple   간단 입력의 '무엇' 선택지(estimate.options(): id·라벨·설명·구분, 예산 해석 문구)
+  GET  /api/article?law=<법령명>&jo=<제N조>   laws/ 원문의 조 전체 + 법제처 주소(법령명은 data/laws.json 목록만)
   GET  /api/form     input-form.json 중 입력방식=사용자 칸 → {"메타":…, "항목":[…]}
   POST /api/check    카드 JSON → {"summary", "html", "html_page", "md", "추정", "notes", "상태"}
                      [기본] 간단 입력 {"주소","무엇을","예산_억원","더_알면":{"연면적_m2","층수","부지면적_m2"}} →
@@ -28,7 +29,7 @@ import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -67,6 +68,9 @@ def form_payload():
         d.setdefault("형식", i.get("유형"))   # 별칭(유형=형식, 도움말=설명)
         if "도움말" in d:
             d.setdefault("설명", d["도움말"])
+        if d["키"] == "공사.세부유형":   # 화면에서 고른 시설의 유형만 보이게
+            m = json.loads((ROOT / "curated" / "screening" / "simple-map.json").read_text(encoding="utf-8"))
+            d["선택지_시설"] = {x["값"]: x["시설"] for x in m.get("세부유형", [])}
         items.append(d)
     return {"메타": {k: f["메타"].get(k) for k in ("기준일", "버전", "사용자_칸_수", "설명")}, "항목": items}
 
@@ -151,6 +155,11 @@ def clean_simple(obj):
         v = obj.get(k)
         if isinstance(v, str) and v.strip():
             simple[k] = v.strip()[:40]
+    sub = obj.get("세부유형")
+    if isinstance(sub, list):
+        sub = [text(x, 40) for x in sub[:MAX_LIST] if isinstance(x, str) and text(x, 40) not in ("", "모름")]
+        if sub:
+            simple["세부유형"] = sub
     for k in ("총사업비_억원", "국고_억원"):
         n = number(obj.get(k), k)
         if n is not None:
@@ -249,10 +258,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, form_payload())
             except (OSError, ValueError, KeyError):
                 return self._err(500, "입력 양식 읽기 실패(input-form.json)")
+        if path == "/api/article":
+            q = parse_qs(urlparse(self.path).query)
+            law, jo = (q.get("law") or [""])[0], (q.get("jo") or [""])[0]
+            a = screen.article(law, jo) if len(law) <= 100 and len(jo) <= 20 else None
+            return self._send(200, a) if a else self._err(404, "원문에서 조문을 찾지 못함")
         if path == "/api/simple":
             try:
                 import estimate
-                return self._send(200, estimate.options())
+                out, m = estimate.options(), estimate.load_map()
+                facility = {w["id"]: w["시설"] for w in m["무엇"]}
+                for w in out["무엇"]:
+                    w["시설"] = facility.get(w["id"], [])
+                out["세부유형"] = m.get("세부유형", [])
+                return self._send(200, out)
             except Exception as e:
                 sys.stderr.write("simple 옵션 오류: %s\n" % type(e).__name__)
                 return self._err(503, "간단 입력 선택지 읽기 실패(estimate.py·simple-map.json 확인)")

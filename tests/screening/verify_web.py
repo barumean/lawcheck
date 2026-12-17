@@ -220,6 +220,42 @@ def run(base, proc):
         txt = b.decode("utf8", "ignore")
         ok = (s != 200) and not leaks(b) and "_api=" not in txt
         rec(f"경로 이탈/비공개 파일 거부 {p}", ok, f"status={s}")
+    # 8 /api/article (S12): 정상 조회와 경로 조작·입력 검증
+    def art(law, jo, method="GET"):
+        return req(base, "/api/article?" + urllib.parse.urlencode({"law": law, "jo": jo}), method)
+    for law, jo in (("도로법", "제25조"), ("산업집적활성화 및 공장설립에 관한 법률", "제13조의2")):
+        s, b, h = art(law, jo)
+        try: a = json.loads(b.decode("utf8"))
+        except Exception: a = {}
+        rec(f"/api/article 정상 {law} {jo}", s == 200 and a.get("법령") == law and a.get("조") == jo and len(a.get("본문", "")) > 50
+            and str(a.get("url", "")).startswith("https://www.law.go.kr/법령/"), f"status={s}")
+        rec(f"/api/article 응답에 키·로컬 경로 없음 {jo}", not leaks(b) and str(ROOT).encode() not in b and b"Users" not in b)
+        rec("/api/article JSON 형식·CORS 미허용", "json" in h.get("Content-Type", "") and "Access-Control-Allow-Origin" not in h, h.get("Content-Type", ""))
+    for law, jo, want in (("매장유산 보호 및 조사에 관한 법률", "제8조", "삭제"), ("산림자원의 조성 및 관리에 관한 법률", "제9조", "시행 전")):
+        s, b, _ = art(law, jo)
+        try: a = json.loads(b.decode("utf8"))
+        except Exception: a = {}
+        ok = a.get("삭제") is True if want == "삭제" else (a.get("삭제") is False and want in a.get("경고", ""))
+        rec(f"/api/article 표시({want}) {law[:6]} {jo}", s == 200 and ok, f"status={s}")
+    badq = [("../.env", "제1조"), ("..\\..\\.env", "제1조"), ("../../docs/PLAN", "제1조"), ("C:\\Windows\\win.ini", "제1조"), ("/etc/passwd", "제1조"),
+            ("도로법/../../.env", "제1조"), ("도로법\x00", "제25조"), ("없는법", "제1조"), ("도로법", "../../.env"), ("도로법", "제25조\n제1조"),
+            ("도로법", ".*"), ("도로법", "제(.*)조"), ("도로법", "제99999조"), ("도로법", "제9999조"), ("도로법", ""), ("", "제1조"),
+            ("가" * 5000, "제1조"), ("도로법", "제1조" * 2000), ("<script>alert(1)</script>", "제1조")]
+    for law, jo in badq:
+        s, b, _ = art(law, jo)
+        rec(f"/api/article 거부 law={law[:20]!r} jo={jo[:14]!r}", s is not None and 400 <= s < 500 and not leaks(b) and b"_api=" not in b
+            and b"<script>" not in b and alive(base), f"status={s}")
+    for q in ("/api/article", "/api/article?law=%2e%2e%2f%2e%2e%2f.env&jo=%EC%A0%9C1%EC%A1%B0", "/api/article?law=%ff%fe&jo=%00", "/api/article/../.env"):
+        s, b, _ = req(base, q)
+        rec(f"/api/article 거부 {q[:50]}", s is not None and 400 <= s < 500 and not leaks(b) and alive(base), f"status={s}")
+    for m in ("POST", "PUT", "DELETE"):
+        s, _, _ = art("도로법", "제25조", m)
+        rec(f"/api/article {m} 거부", s is not None and s >= 400 and alive(base), f"status={s}")
+    r_ = urllib.request.Request(base + "/api/article?" + urllib.parse.urlencode({"law": "도로법", "jo": "제25조"}), headers={"Host": "evil.example"})
+    try:
+        with urllib.request.urlopen(r_, timeout=30) as x: s = x.status
+    except urllib.error.HTTPError as e: s = e.code
+    rec("/api/article 다른 Host 헤더 거부", s == 403, f"status={s}")
     rec("시험 후 서버 생존", alive(base))
 
 if __name__ == "__main__":

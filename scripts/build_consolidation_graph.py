@@ -61,6 +61,9 @@ LAW_TITLE_RE = re.compile(r"^제목:\s*(.+?)\s*$", re.MULTILINE)
 _L = "laws/"
 REVIEWED = {
     # --- 인허가 의제 (각 호 열거형) ---
+    (_L + "전원개발촉진법/법률.md", "제6조", "①"): ("인허가의제", "전원개발 실시계획 승인 시 인·허가 의제"),
+    (_L + "경제자유구역의지정및운영에관한특별법/법률.md", "제7조의2", ""): ("인허가의제", "경제자유구역 지정 시 지정·결정·수립 의제"),
+    (_L + "경제자유구역의지정및운영에관한특별법/법률.md", "제7조의6", "①"): ("제외", "각 호는 개발계획 변경을 일으키는 계획이고, 의제되는 것은 경제자유구역개발계획 변경"),
     (_L + "건축법/법률.md", "제10조", "⑥"): ("인허가의제", "사전결정 통지 시 허가·신고·협의 의제"),
     (_L + "건축법/법률.md", "제11조", "⑤"): ("인허가의제", "건축허가 시 허가·신고 등 의제"),
     (_L + "건축법/법률.md", "제22조", "④"): ("인허가의제", "사용승인 시 사용승인·준공검사 등 의제"),
@@ -217,7 +220,23 @@ def parse_refs(ho_text: str, own_law: str = "") -> list:
     """
     refs = []
     current = None
+    self_end = -1   # '이 법 제N조(·제M조)' 구간의 끝. 괄호 안에 와도 앞의 다른 법률에 붙이지 않는다
     for m in TOKEN_RE.finditer(ho_text):
+        if m.group(2):
+            before = ho_text[:m.start()].rstrip()
+            joined = self_end >= 0 and re.fullmatch(r"\s*(?:및|또는|ㆍ|,|부터|까지)?\s*", ho_text[self_end:m.start()])
+            if re.search(r"(?<![가-힣])이 (?:법|영|규칙)$", before) or joined:
+                self_end = m.end()
+                if own_law:
+                    jo = re.match(r"제\d+조(?:의\d+)?", m.group(2)).group(0)
+                    mine = next((r for r in refs if r["법령"] == own_law), None)
+                    if mine is None:
+                        mine = {"법령": own_law, "조문": []}
+                        refs.append(mine)
+                    if jo not in mine["조문"]:
+                        mine["조문"].append(jo)
+                continue
+        self_end = -1
         if m.group(1):
             current = {"법령": m.group(1), "조문": []}
             refs.append(current)
