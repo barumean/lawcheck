@@ -218,6 +218,23 @@ def run(base, proc):
     for m in ("GET", "PUT", "DELETE"):
         s, b, _ = req(base, "/api/check", m, None if m == "GET" else "{}")
         rec(f"/api/check {m} 처리", s is not None and s != 200 and alive(base), f"status={s}")
+    # 6c 추진법령 선택(S14) — 선택에 따라 ＊의제 표시가 바뀜 (정답: 도로법 제29조①·국토계획법 제92조①)
+    road = json.loads((ROOT / "tests/screening/cases/s12/inputs/R1.json").read_text(encoding="utf8"))
+    base_card = {"사업명": "도로(S14)", "기본.사업지주소": "", "답": road["답"], "_옵션": {"조회": False, "행위제한": False}}
+    squash = lambda t: re.sub(r"\s+", "", re.sub(r"걸린 초[^\n]*", "", t))
+    mds = {}
+    for pick in ("", "도로-도로구역", "도로-도시계획시설", "없는-후보", 12345, "가" * 200):
+        s, b, _ = req(base, "/api/check", "POST", json.dumps({**base_card, "선택추진법령": pick}, ensure_ascii=False), timeout=240)
+        try: rr = json.loads(b.decode("utf8"))
+        except Exception: rr = {}
+        rec(f"/api/check 선택추진법령={str(pick)[:12]!r} 정상 응답", s == 200 and "md" in rr and alive(base) and not leaks(b), f"status={s}")
+        mds[str(pick)] = rr.get("md", "")
+    rec("선택 도로구역 → md 에 '＊의제 가능(도로구역 결정 시'", "＊의제 가능(도로구역 결정 시" in mds["도로-도로구역"])
+    rec("선택 도시계획시설 → md 에 '＊의제 가능(도시·군계획시설사업 실시계획 인가 시'", "＊의제 가능(도시·군계획시설사업 실시계획 인가 시" in mds["도로-도시계획시설"])
+    rec("선택에 따라 결과가 달라짐", mds["도로-도로구역"] != mds["도로-도시계획시설"] and "도로구역 결정 시" not in mds["도로-도시계획시설"])
+    rec("없는 후보·숫자 선택은 선택 없음과 같은 결과", all(squash(mds[k]) == squash(mds[""]) for k in ("없는-후보", "12345")))
+    s, ajs, _ = req(base, "/app.js")
+    rec("화면 스크립트에 후보 선택 버튼 처리", s == 200 and b"button.pick" in ajs and "선택추진법령".encode("utf8") in ajs, f"status={s}")
     # 7 경로 이탈
     for p in ("/../.env", "/%2e%2e/.env", "/..%2f.env", "/web/../.env", "/..\\.env", "/scripts/serve.py", "/.env", "/docs/PLAN.md", "/curated/screening/input-form.json"):
         s, b, _ = req(base, p)

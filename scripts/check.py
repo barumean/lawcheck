@@ -158,6 +158,7 @@ def main():
     ap.add_argument("card", help="사업 입력 카드(JSON). 빈 양식: curated/screening/card-template.json")
     ap.add_argument("--out", help="결과 저장 폴더(기본: 카드가 있는 폴더)")
     ap.add_argument("--format", choices=["md", "json", "html", "both"], default="md")
+    ap.add_argument("--driver", help="추진법령 후보 id(결과 md의 후보 줄 끝 `id`). 고르면 ＊의제 표시가 그 기준으로 바뀐다")
     ap.add_argument("--no-lookup", action="store_true", help="주소 자동조회를 하지 않는다")
     ap.add_argument("--no-restrictions", action="store_true", help="행위제한 조회를 생략한다(호출 수가 크게 줄어든다)")
     ap.add_argument("--lookup-script", default=str(LOOKUP), help=argparse.SUPPRESS)
@@ -165,6 +166,8 @@ def main():
 
     cp = Path(a.card)
     card = json.loads(cp.read_text(encoding="utf-8"))
+    if a.driver:
+        card["선택추진법령"] = a.driver
     r, _ = process(card, lookup=not a.no_lookup, restrictions=not a.no_restrictions, script=a.lookup_script, log=print)
     out = Path(a.out) if a.out else cp.resolve().parent
     out.mkdir(parents=True, exist_ok=True)

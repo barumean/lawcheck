@@ -405,12 +405,39 @@ def add_ppp_client(x):
               for i in x["입력"]]
     return {**x, "입력": inputs}
 
+# S14: 시기·단계 배정표(idea-s14-timing.json 사본). 요인 파일에 시기가 없으면 원본 id로 찾아 채운다
+TIMING = os.path.join(ROOT, "curated", "screening", "timing.json")
+# 행정계획 단계의 영향평가·협의(평가단계 필드가 없는 요인)
+ADMIN_PLAN = {"입지-국유영-사전영향협의"}
+CARRY = ("단계", "시기", "시기분기", "시기확인", "평가단계", "평가단계분기")   # 조건마다 싣는 값
+
+
+def load_timing():
+    try:
+        return json.load(open(TIMING, encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
 def merge(files):
-    raw = []
+    raw, timing = [], load_timing()
     for f in files:
         d = json.load(open(f, encoding="utf-8"))
         for x in d["항목"]:
-            x = add_ppp_client(dict(x)); x["_분야"] = d["분야"]; raw.append(x)
+            x = add_ppp_client(dict(x)); x["_분야"] = d["분야"]
+            t = timing.get(x["id"])
+            if t:   # 요인 파일에 이미 있는 값(idea 소유 4개 파일)은 그대로 둔다
+                for k in ("단계", "시기", "시기분기"):
+                    if t.get(k) and not x.get(k):
+                        x[k] = t[k]
+                x["시기확인"] = bool(t.get("확인필요"))
+                if t.get("인허가명"):   # 같은 요인을 둘로 나눈 경우 화면에 쓸 이름(S14c)
+                    x["인허가"] = t["인허가명"]
+            if x["id"] in ADMIN_PLAN and not x.get("평가단계"):
+                x["평가단계"] = "행정계획"
+            if x["id"] == "규모-교육환경평가" and not x.get("평가단계"):
+                x["평가단계"] = "사업·설계"   # 같은 조의 행정계획 요인과 구분(S14c)
+            raw.append(x)
     groups = collections.OrderedDict()
     for x in raw:
         groups.setdefault((law_key(law_name(x["법령"])), art_key(x["조문"])), []).append(x)
@@ -422,6 +449,8 @@ def merge(files):
                     "조합": x.get("조합", "모두"), "행위_조건": norm_actcond(x.get("행위_조건")), "규모기준": norm_scale(x.get("규모기준"))}
             if x.get("확인사유"):   # 걸려도 '해당'으로 올리지 않는 조건
                 cond["확인사유"] = x["확인사유"]
+            cond.update({k: x[k] for k in CARRY if x.get(k)})
+            cond["이름"] = x["인허가"]   # 조건마다 원래 인허가 이름(단계가 다른 조건을 나눠 보일 때 사용)
             sig = json.dumps({k: cond.get(k) for k in ("입력","조합","행위_조건","규모기준","확인사유")}, ensure_ascii=False, sort_keys=True)
             if sig in seen:
                 for c in conds:
@@ -447,6 +476,7 @@ def merge(files):
             "비고": uniq([x.get("비고", "") for x in xs]),
             "출처": [x["id"] for x in xs],
             "단계": next((x["단계"] for x in xs if x.get("단계")), ""),
+            "평가단계": uniq([c.get("평가단계") for c in conds]),
         })
     return raw, merged
 
@@ -496,7 +526,8 @@ def apply_refine(merged):
         it = byid.get(r["id"])
         if not it: ERR.append("refine 조건_추가: id 없음 " + r["id"]); continue
         base = it["조건"][0]
-        it["조건"].append({"출처": base.get("출처", []), "분야": base.get("분야", ""), **r["조건"]})
+        it["조건"].append({"출처": base.get("출처", []), "분야": base.get("분야", ""),
+                         **{k: base[k] for k in CARRY if base.get(k)}, **r["조건"]})   # 추가 조건도 같은 출처의 시기·단계를 이어받는다
         note(it, "조건 추가(OR): " + r["근거"])
     for g, pats in (R.get("묶음") or {}).items():
         for it in merged:

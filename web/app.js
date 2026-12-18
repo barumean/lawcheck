@@ -165,9 +165,10 @@ function download(name, text, type) {
 }
 
 /* ───── 실행 ───── */
-let lastPayload = null;
-async function run(payload) {
+let lastPayload = null, keepY = null;
+async function run(payload, keepScroll) {
   const body0 = payload || toForm(); lastPayload = body0;
+  keepY = keepScroll ? window.scrollY : null;   // 추진법령을 고른 뒤에도 보던 자리에 남는다
   $("simpleArea").hidden = true; $("modes").hidden = true; $("formArea").hidden = true; $("result").hidden = true; $("busy").hidden = false;
   const t0 = Date.now(), tm = setInterval(() => { $("elapsed").textContent = Math.round((Date.now() - t0) / 1000); }, 500);
   try {
@@ -190,10 +191,21 @@ function showResult(d) {
   const f = $("frame"); f.srcdoc = d.html || "<p>표시할 결과 HTML 없음. md 저장으로 확인.</p>";
   f.onload = () => {
     try {
-      const doc = f.contentDocument, fit = () => { f.style.height = "0"; f.style.height = (doc.documentElement.scrollHeight + 20) + "px"; };
+      // 높이를 0으로 줄였다 늘리는 동안 페이지가 짧아져 스크롤이 맨 위로 튀므로 위치를 되돌림
+      const doc = f.contentDocument, fit = () => {
+        const x = window.scrollX, y = window.scrollY;
+        f.style.height = "0"; f.style.height = (doc.documentElement.scrollHeight + 20) + "px";
+        window.scrollTo(x, y);
+      };
       fit();
+      if (keepY !== null) { window.scrollTo(0, keepY); keepY = null; }
       doc.addEventListener("toggle", fit, true);   // 접고 펼 때 높이 다시 맞춤
       doc.addEventListener("click", (ev) => {
+        const b = ev.target.closest && ev.target.closest("button.pick");
+        if (b && lastPayload) {   // 추진법령 후보 선택(해제) → 같은 입력으로 다시 조회
+          const next = {...lastPayload}; if (b.dataset.selected) delete next["선택추진법령"]; else next["선택추진법령"] = b.dataset.driver;
+          run(next, true); return;
+        }
         const a = ev.target.closest && ev.target.closest("a.jo");
         if (a) { ev.preventDefault(); openArticle(a.dataset.law, a.dataset.jo, a.href); }
       });
@@ -201,7 +213,7 @@ function showResult(d) {
   };
   const quick = lastPayload && lastPayload["간단"] && lastPayload["_옵션"] && lastPayload["_옵션"]["행위제한"] === false;
   $("detailRun").hidden = !quick;
-  $("result").hidden = false; window.scrollTo(0, 0);
+  $("result").hidden = false; if (keepY === null) window.scrollTo(0, 0);
 }
 
 /* ───── 조문 팝업: 로컬 원문 + 법제처 링크 ───── */

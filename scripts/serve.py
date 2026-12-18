@@ -9,7 +9,8 @@
   GET  /api/simple   간단 입력의 '무엇' 선택지(estimate.options(): id·라벨·설명·구분, 예산 해석 문구)
   GET  /api/article?law=<법령명>&jo=<제N조>   laws/ 원문의 조 전체 + 법제처 주소(법령명은 data/laws.json 목록만)
   GET  /api/form     input-form.json 중 입력방식=사용자 칸 → {"메타":…, "항목":[…]}
-  POST /api/check    카드 JSON → {"summary", "html", "html_page", "md", "추정", "notes", "상태"}
+  POST /api/check    (선택 키 "선택추진법령": 후보 id — 결과의 ＊의제 표시가 그 추진법령 기준으로 바뀜)
+                     카드 JSON → {"summary", "html", "html_page", "md", "추정", "notes", "상태"}
                      [기본] 간단 입력 {"주소","무엇을","예산_억원","더_알면":{"연면적_m2","층수","부지면적_m2"}} →
                             estimate.py 로 전체 카드 추정 → 입지 조회 → 스크리닝 (결과 맨 위에 '이렇게 추정했습니다')
                      [자세히] 아래 상세 카드
@@ -171,6 +172,8 @@ def clean_simple(obj):
 
 
 def run_check(body):
+    pick = body.get("선택추진법령") if isinstance(body, dict) else None   # 화면에서 고른 추진법령 후보 id(결과가 그 기준으로 다시 그려짐)
+    pick = pick[:60] if isinstance(pick, str) else ""
     if isinstance(body, dict) and isinstance(body.get("간단"), dict):   # 화면(web/app.js)은 {"간단": {...}} 로 감싸 보낸다
         inner = dict(body["간단"])
         if isinstance(body.get("_옵션"), dict):
@@ -185,6 +188,7 @@ def run_check(body):
             card = check.from_simple(simple)
         except check.SimpleUnavailable as e:
             return None, str(e)
+        card = {**card, "선택추진법령": pick}
         with LOCK:
             r, notes = check.process(card, lookup=info["조회"], restrictions=info["행위제한"], log=lambda m: None)
         return pack(r, notes, info["msgs"]), None
@@ -194,6 +198,7 @@ def run_check(body):
     card, info = clean_card(body, allowed)
     if card is None:
         return None, info
+    card = {**card, "선택추진법령": pick}
     with LOCK:
         r, notes = check.process(card, lookup=info["조회"], restrictions=info["행위제한"], log=lambda m: None)
     return pack(r, notes, info["msgs"]), None

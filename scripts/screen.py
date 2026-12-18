@@ -434,6 +434,23 @@ def eval_condition(I, item, c):
     return "검토 필요", reasons, sorted(set(unk)), verify
 
 
+def cond_timing(it, cond):
+    """맞은 조건의 (단계, 시기 문구, 시기 확인 필요). 분기가 있으면 '조건: 값'을 모두 적는다."""
+    c = cond or {}
+    br = c.get("시기분기") or []
+    text = " / ".join(f"{b['조건']}: {b['값']}" for b in br) if br else (c.get("시기") or {}).get("값", "")
+    return c.get("단계") or it.get("단계") or "설계·인허가", text, bool(c.get("시기확인"))
+
+
+def cond_assess(it, cond):
+    """영향평가 조건의 수행 단계 목록: 행정계획 / 사업·설계(분기가 있으면 둘 다)"""
+    c = cond or {}
+    if c.get("평가단계분기"):
+        return list(dict.fromkeys(b["평가단계"] for b in c["평가단계분기"]))
+    a = c.get("평가단계") or ""
+    return ["행정계획", "사업·설계"] if "행정계획" in a and "사업" in a else ["행정계획"] if a == "행정계획" else ["사업·설계"]
+
+
 def eval_item(I, item):
     best = ("없음", [], [], [], None)
     scale_fail = []
@@ -499,6 +516,76 @@ def scale_phrases(I, cond, excluded):
     return out
 
 
+REGION = re.compile(r"←\s*(?:\d+\)\s*)?([^:：]+)[:：]")
+DANGER_PARTS = (("높이", "높이 31m 이상"),
+                ("연면적", "연면적 3만㎡ 이상 또는 판매·문화집회·숙박(관광숙박)·의료(종합병원)·운수·창고(냉동·냉장) 등 열거 용도 5천㎡ 이상"),
+                ("굴착깊이", "굴착깊이 10m 이상"), ("교량", "교량 최대 지간 50m 이상"))
+# 문장형 요건(조건·예외가 붙은 원문 요약)을 사람이 읽는 기준으로 바꾼다
+SPECIAL_VER = {
+    "건축법|제83조": "옹벽·담장 2m 초과, 광고탑·기념탑 등 4m 초과, 굴뚝 6m 초과, 고가수조 8m 초과, 지하대피호 바닥 30㎡ 초과, 태양광 5m 초과이면 신고(시행령 제118조①). 유형 모르면 조례 확인",
+    "건축물관리법|제30조": "전체 해체가 연면적 500㎡ 미만·높이 12m 미만·3개 층 이하를 모두 충족하면 신고 검토, 하나라도 넘거나 일부 해체면 허가 검토(조례로 허가 전환 확인)",
+}
+
+
+def crit_range(y):
+    u = unit_of(y["키"])
+    v = num_text(float(y["값"])) + u
+    op = y.get("비교") or ">="
+    if op == ">=" and y.get("상한") is not None:
+        return f"{v} 이상 {num_text(float(y['상한']))}{u} 미만"
+    return f"{v} {({'>=': '이상', '>': '초과', '<': '미만', '<=': '이하'})[op]}"
+
+
+@lru_cache(maxsize=1)
+def phrase_override():
+    try:
+        return json.loads((ROOT / "curated" / "screening" / "phrase-override.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def unfilled_phrase(I, item, key):
+    """입력이 비어 '검토 필요'가 된 칸 → '굴착깊이 미입력 — 10m 이상 20m 미만이면 소규모 지하안전평가'. 만들 수 없으면 None"""
+    over = phrase_override().get(item["id"], {}).get(key)
+    if over:   # 수작업 예외(phrase-override.json)가 자동 생성보다 먼저
+        return f"{klabel(key)} 미입력 — {over}"
+    zones = [] if I.is_unknown("입지.용도지역") else [str(v) for v in I.get("입지.용도지역")]
+    name = re.sub(r"^[^:]{1,8}: ", "", item["인허가"][0])
+    name = name if len(name) <= 22 else "대상"   # 긴 이름은 왼쪽 칸에 이미 있다
+    parts = []
+    for c in item["조건"]:
+        g, _, unk, _ = eval_condition(I, item, c)
+        crit = c.get("규모기준")
+        if g != "검토 필요" or key not in unk or not isinstance(crit, list):
+            continue
+        for y in crit:
+            if not isinstance(y, dict) or y.get("키") != key or y.get("값") is None or not y.get("비교"):
+                continue
+            m = REGION.search(y.get("표기") or "")
+            region = m.group(1).strip() if m else ""
+            if region and zones and not any(region in z or z in region for z in zones):
+                continue
+            parts.append((float(y["값"]), (region + " " if region else "") + crit_range(y)))
+    parts = [p for _, p in sorted(dict.fromkeys(parts))] if parts else []
+    if not parts:
+        return None
+    if len(parts) > 1 and all(p.endswith(("이상", "초과")) and not re.match(r"\D", p) for p in parts):
+        parts, tail = parts[:1], "(용도·조건별로 기준이 달라 가장 낮은 값)"   # 같은 인허가에 기준이 여럿이면 가장 낮은 값부터 검토
+    else:
+        tail = ""
+    extra = f" 외 {len(parts) - 3}건" if len(parts) > 3 else tail
+    word = "미확인" if key.startswith(("입지.", "이력.")) else "미입력"
+    return f"{klabel(key)} {word} — {' 또는 '.join(parts[:3])}{extra}이면 {name}" if name != "대상" else f"{klabel(key)} {word} — {' 또는 '.join(parts[:3])}{extra}이면 대상"
+
+
+def danger_phrase(note):
+    """유해위험방지계획서 파생 칸 → 모르는 칸마다 기준(산안법 시행령 제42조③)"""
+    miss = [(lab, txt) for lab, txt in DANGER_PARTS if lab in str(note)]
+    if not miss:
+        return str(note)
+    return f"{'·'.join(m[0] for m in miss)} 미입력 — {', '.join(m[1] for m in miss)}이면 유해위험방지계획서 대상(산안법 시행령 제42조③)"
+
+
 def act_text(I, cond, unk, excluded=False, item=None):
     """이 사업의 어떤 행위·규모 때문에 걸렸는지"""
     out = []
@@ -523,7 +610,9 @@ def act_text(I, cond, unk, excluded=False, item=None):
     out += scales
     for k in unk:
         if k == "공사.유해위험방지계획서대상":
-            out.append(I.note[k])
+            out.append(danger_phrase(I.note[k]))
+        elif item and (ph := unfilled_phrase(I, item, k)):
+            out.append(ph)
         elif k in I.note:
             out.append(re.sub(r"\s*대상$", " 대상", klabel(k)) + " 여부 미확인")
         else:
@@ -760,20 +849,87 @@ def driver_candidates(I):
     return out
 
 
-def mark_deemed_by_driver(rows, drivers):
-    """항목의 근거 조문이 후보 추진법령의 의제 대상이면 '추진의제'에 그 추진법령을 적는다"""
-    by = defaultdict(list)
+DEEMED_MAP = ROOT / "curated" / "screening" / "deemed-map.json"
+CHAIN = "근거법 실시계획 협의(제17조②) — 의제 범위 확인 필요"
+
+
+@lru_cache(maxsize=1)
+def deemed_map():
+    """후보별 의제 요인 id(idea 산출물: 확정·미확정+사유). 없으면 빈 지도"""
+    try:
+        return json.loads(DEEMED_MAP.read_text(encoding="utf-8")).get("후보", {})
+    except (OSError, ValueError):
+        return {}
+
+
+@lru_cache(maxsize=1)
+def driver_defs():
+    try:
+        return {c["id"]: c for c in json.loads(DRIVER_MAP.read_text(encoding="utf-8"))["후보"]}
+    except (OSError, ValueError, KeyError):
+        return {}
+
+
+def deemed_sets(cid, I, dm):
+    """후보 하나의 (확정 id 집합, {미확정 id: 사유}). 연쇄(민간투자법 제17조①)는 시설의 근거 후보 의제를 모두 미확정으로 합친다"""
+    e = dm.get(cid) or {}
+    sure = set(e.get("확정", []))
+    unsure = {x["id"]: x.get("사유", "") for x in e.get("미확정", [])}
+    chain = (e.get("연쇄") or {}).get("시설별_근거후보")
+    if chain:
+        facs = [str(v) for v in I.get("공사.시설")]
+        for f in facs or list(chain):
+            for base in chain.get(f, []):
+                s2, u2 = deemed_sets(base, I, {k: v for k, v in dm.items() if k != cid})
+                for i in s2 | set(u2):
+                    unsure.setdefault(i, CHAIN)
+    return sure, unsure
+
+
+def rank_drivers(I, drivers, rows, sel):
+    """후보를 의제 범위가 넓은 순으로 정렬하고 상태·확정수·미확정수·순위를 붙인다. → {후보 id: (확정, 미확정)}
+    상태 '확인됨' = 시설·사업방식·조건이 입력으로 확정되고 의제 목록이 구조화됨. 정렬: 상태 → 확정 수 → 미확정 수 → driver-map 순서"""
+    dm, defs = deemed_map(), driver_defs()
+    present = {r["id"] for r in rows if not r["영향평가"]}
+    sets = {}
     for d in drivers:
-        for t in d["의제대상"]:
-            for x in t["조문"]:
-                by[(norm_law(t["법령"]), x["조"])].append(d["법령"])
-    every = len(dict.fromkeys(d["법령"] for d in drivers))
+        sure, unsure = deemed_sets(d["id"], I, dm)
+        sets[d["id"]] = (sure, unsure)
+        c = defs.get(d["id"], {})
+        known = not I.is_unknown("공사.시설") and UNKNOWN not in I.get("공사.시설") and not I.is_unknown("공사.사업방식") \
+            and all(not I.is_unknown(q["키"]) for q in c.get("조건", [])) and not (c.get("세부유형") and I.is_unknown("공사.세부유형"))
+        structured = bool(sure or unsure) and not (dm.get(d["id"]) or {}).get("연쇄")
+        d["상태"] = "확인됨" if known and structured else "확인 필요"
+        d["확정수"], d["미확정수"] = len(sure & present), len(set(unsure) & present - sure)
+    drivers.sort(key=lambda d: (d["상태"] != "확인됨", -d["확정수"], -d["미확정수"]))   # 정렬은 안정적이라 동률은 driver-map 순서
+    prev = None
+    for n, d in enumerate(drivers, 1):
+        key = (d["상태"], d["확정수"], d["미확정수"])
+        d["순위"], d["동률"], d["선택"] = n, key == prev or (n < len(drivers) and key == (drivers[n]["상태"], drivers[n]["확정수"], drivers[n]["미확정수"])), d["id"] == sel
+        prev = key
+    return sets
+
+
+def mark_deemed_by_driver(rows, drivers, sets, sel):
+    """항목이 추진법령 인허가로 의제될 수 있으면 '＊의제 가능(○○ 인허가 시, 관계기관 협의 필요)'. 고른 추진법령이 있으면 그것만 본다.
+    협의된 사항에 한해 의제되므로(행정기본법 제24~26조) 단정하지 않고, 미확정은 사유와 함께 '확인 필요'로 적는다."""
+    use = [d for d in drivers if d["id"] == sel] if sel else drivers
     for r in rows:
-        laws = dict.fromkeys(n for x in r["조문링크"] if norm_law(x["법령"]) == norm_law(r["법령"])
-                             for n in by.get((norm_law(x["법령"]), x["조"]), []))
-        r["추진의제"] = list(laws)
-        r["추진의제_표시"] = "" if not laws else "추진법령 인허가 시 의제" if len(laws) == every else \
-            "·".join(list(laws)[:2]) + (" 등" if len(laws) > 2 else "") + " 인허가 시 의제"
+        sure = [d for d in use if r["id"] in sets[d["id"]][0]]
+        unsure = [(d, sets[d["id"]][1][r["id"]]) for d in use if d not in sure and r["id"] in sets[d["id"]][1]]
+        r["의제표시"] = [{"후보": d["id"], "추진법령": d["법령"], "인허가": d["인허가"], "구분": "확정"} for d in sure] + \
+                    [{"후보": d["id"], "추진법령": d["법령"], "인허가": d["인허가"], "구분": "미확정", "사유": why} for d, why in unsure]
+        r["추진의제"] = list(dict.fromkeys(d["법령"] for d in sure + [u[0] for u in unsure]))
+        names = list(dict.fromkeys(d["인허가"] for d in sure))
+        if sure:
+            who = "추진법령 인허가" if not sel and len(sure) == len(use) and len(use) > 1 else \
+                "·".join(names[:2]) + (" 등" if len(names) > 2 else "")
+            r["추진의제_표시"] = f"＊의제 가능({who} 시, 관계기관 협의 필요)"
+        elif unsure:
+            d, why = unsure[0]
+            r["추진의제_표시"] = f"＊의제 가능 여부 확인 필요({d['인허가']} 시" + (f", {why}" if why else "") + ")"
+        else:
+            r["추진의제_표시"] = ""
 
 
 def work_scope(I):
@@ -923,6 +1079,19 @@ def lookup_status(I, raw, form):
             "행위제한": summarize_restrictions(raw.get("행위제한"))}
 
 
+def split_by_stage(it):
+    """한 항목의 조건들이 서로 다른 단계(착공 전 / 시공 중 등)에 속하면 단계마다 항목을 나눈다(그 단계 조건의 인허가 이름만)."""
+    stages = list(dict.fromkeys(c.get("단계") or it.get("단계") for c in it["조건"]))
+    if len(stages) < 2 or it.get("영향평가"):   # 영향평가는 평가단계(1-2·2-1)로 나누므로 여기서 쪼개지 않는다
+        return [it]
+    out = []
+    for s in stages:
+        cs = [c for c in it["조건"] if (c.get("단계") or it.get("단계")) == s]
+        names = list(dict.fromkeys(c["이름"] for c in cs if c.get("이름"))) or it["인허가"]
+        out.append({**it, "조건": cs, "인허가": names, "단계": s})
+    return out
+
+
 def screen(raw, merged=None, form=None):
     merged = merged or json.loads(Path(MERGED).read_text(encoding="utf-8"))
     form = form or json.loads(Path(FORM).read_text(encoding="utf-8"))
@@ -934,7 +1103,7 @@ def screen(raw, merged=None, form=None):
 
     recs, excluded = [], []
     focus = load_focus()
-    for it in merged["항목"]:
+    for it in (v for it0 in merged["항목"] for v in split_by_stage(it0)):
         if not (set(it.get("공사구분") or ["토목", "건축"]) & scope):
             continue
         g, why, unk, ver, cond = eval_item(I, it)
@@ -951,10 +1120,13 @@ def screen(raw, merged=None, form=None):
             why = why + ["미확인: 구분"]
         rec = {"법령": it["법령"], "인허가": it["인허가"], "종류": it["종류"], "조문": it["조문"], "등급": g,
                "이유": why, "확인사항": it.get("확인사항") or [], "제외·예외": it.get("제외·예외") or [],
-               "원문": (it.get("원문") or [""])[0], "id": it["id"], "확인키": unk, "요건확인": ver,
+               "원문": (it.get("원문") or [""])[0], "id": it["id"], "확인키": unk,
                "해당행위": small or act_text(I, cond, unk, excluded=g == "미달", item=it),
                "중점": bool(focus & ({it["id"]} | set(it.get("출처") or []))),
-               "단계": it.get("단계") or "설계·인허가", "영향평가": bool(it.get("영향평가"))}
+               "요건확인": [SPECIAL_VER[it["id"]] if it["id"] in SPECIAL_VER and v.startswith("기준: ") else v for v in ver],
+               "영향평가": bool(it.get("영향평가"))}
+        rec["단계"], rec["시기"], rec["시기확인"] = cond_timing(it, cond)
+        rec["평가단계"] = cond_assess(it, cond) if rec["영향평가"] else []
         rec["조문링크"] = [{"표시": a, "법령": b, "조": c, "url": d} for a, b, c, d in jo_refs(it["법령"], it["조문"])]
         if g == "미달":
             excluded.append(rec)
@@ -1011,7 +1183,11 @@ def screen(raw, merged=None, form=None):
             r["묶음키"] = r["확인키"][0]
 
     drivers = driver_candidates(I)
-    mark_deemed_by_driver([x for _, x in recs] + excluded, drivers)
+    sel = raw.get("선택추진법령") or (raw.get("답") or {}).get("선택추진법령") or ""
+    sel = sel[0] if isinstance(sel, list) and sel else sel
+    sel = sel if any(d["id"] == sel for d in drivers) else ""   # 후보에 없는 값은 무시
+    sets = rank_drivers(I, drivers, [x for _, x in recs], sel)
+    mark_deemed_by_driver([x for _, x in recs] + excluded, drivers, sets, sel)
 
     pending = load_law_status()
     for r in [x for _, x in recs] + excluded:
@@ -1061,10 +1237,11 @@ def screen(raw, merged=None, form=None):
         "사업명": raw.get("사업명", ""), "주소": raw.get("주소", "") or (raw.get("답") or {}).get("기본.사업지주소", "") or raw.get("기본.사업지주소", ""), "공사구분": scope_s,
         "자동조회": lookup_status(I, raw, form),
         "요약": summary, "항목": items, "입력확인_묶음": gl, "법령": laws, "제외": excluded,
-        "추진법령": drivers, "추진법령_시설미정": I.is_unknown("공사.시설"),
+        "추진법령": drivers, "추진법령_시설미정": I.is_unknown("공사.시설"), "선택추진법령": sel,
+        "추진법령후보": [{"id": d["id"], "순위": d["순위"], "상태": d["상태"], "확정수": d["확정수"], "미확정수": d["미확정수"], "동률": d["동률"]} for d in drivers],
         "세부유형_모름": I.is_unknown("공사.세부유형") and any(set(I.get("공사.시설")) & set(s) for s in sub_type_facilities()),
         "단계": STAGES,
-        "영향평가": [{"법령": r["법령"], "인허가": r["인허가"], "조문": r["조문"], "id": r["id"],
+        "영향평가": [{"법령": r["법령"], "인허가": r["인허가"], "조문": r["조문"], "id": r["id"], "평가단계": r["평가단계"],
                   "판정": "규모 미달" if r["등급"] == "미달" else r["등급"]}
                  for r in items + excluded if r["영향평가"]],
         "입력_출처": {k: I.src[k] for k in sorted(I.src)},
@@ -1125,12 +1302,30 @@ def art_head(x):
 
 
 def deemed_text(r):
-    """의제 표시: '건축허가 시 의제 가능'"""
+    """의제 표시: '＊의제 가능(건축허가 시, 관계기관 협의 필요)' — 협의된 사항에 한해 의제되므로 단정하지 않는다"""
     out = []
     for x in r["의제"][:2]:
         m = re.search(r"\(([^()]+)\)\s*$", x)
-        out.append((m.group(1) if m else x) + " 시 의제 가능")
+        out.append(f"＊의제 가능({m.group(1) if m else x} 시, 관계기관 협의 필요)")
     return "; ".join(out)
+
+
+def deemed_lines(r):
+    """＊의제 줄: 추진법령 기준 표시 + 이 결과의 다른 허가가 갈음하는 표시(같은 허가를 두 번 적지 않는다)"""
+    first = r.get("추진의제_표시", "")
+    out = [first] if first else []
+    for x in r["의제"][:2]:
+        m = re.search(r"\(([^()]+)\)\s*$", x)
+        name = m.group(1) if m else x
+        if name[:4] not in first:
+            out.append(f"＊의제 가능({name} 시, 관계기관 협의 필요)")
+    return out
+
+
+def timing_text(r):
+    """'시기' 줄: 법정 시기 + (시기 확인 필요)"""
+    t = r.get("시기") or ""
+    return t + (" (시기 확인 필요)" if t and r.get("시기확인") else "") if t else ("시기 확인 필요" if r.get("시기확인") else "")
 
 
 def duty_names(r):
@@ -1160,13 +1355,14 @@ def law_rows(rs):
         L["중점"] |= bool(r.get("중점"))
         if r.get("시행예정"):
             L["시행예정"] += [x for x in r["시행예정"][r["시행예정"].index("(") + 1:-1].split(", ") if x not in L["시행예정"]]
-        row = L["행"].setdefault(names, {"해야": list(names), "중점": False, "조문": [], "행위": [], "확인": [], "예외": [], "의제": []})
+        row = L["행"].setdefault(names, {"해야": list(names), "중점": False, "조문": [], "행위": [], "확인": [], "예외": [], "의제": [], "시기": []})
         row["중점"] |= bool(r.get("중점"))
         row["확인필요"] = row.get("확인필요", True) and r.get("구분") == "꼭확인"
         ver = [v for v in r["요건확인"] if v != "규모 기준 원문 확인"]
         refs = [(x["표시"], x["법령"], x["조"], x["url"]) for x in r["조문링크"]] or [(art_head(r["조문"]), r["법령"], "", "")]
         for key, vals in (("조문", refs), ("행위", r["해당행위"].split(", ") if "(기준" not in r["해당행위"] and " — " not in r["해당행위"] else [r["해당행위"]]),
-                          ("확인", [check_text(v) for v in ver + r["확인사항"]]), ("예외", r["제외·예외"]), ("의제", [r.get("추진의제_표시") or deemed_text(r)])):
+                          ("확인", [check_text(v) for v in ver + r["확인사항"]]), ("예외", r["제외·예외"]),
+                          ("의제", deemed_lines(r)), ("시기", [timing_text(r)])):
             row[key] += [v for v in dict.fromkeys(vals) if v and v not in row[key]]
     out = []
     for name, L in sorted(laws.items(), key=lambda t: (not t[1]["중점"], t[0])):
@@ -1177,9 +1373,10 @@ def law_rows(rs):
 
 def cells(row):
     """4칸: 해야 할 것 / 조문 / 해당 행위·규모 / 확인할 것 — 각 칸은 줄 목록"""
-    do = [("[확인 필요] " if row.get("확인필요") else "") + ("[중점] " if row["중점"] else "") + n for n in row["해야"]] + [f"({x})" for x in row["의제"][:2]]
+    do = [("[확인 필요] " if row.get("확인필요") else "") + ("[중점] " if row["중점"] else "") + n for n in row["해야"]]
+    do += [cut("시기: " + x, 100) for x in row["시기"][:2]] + [x if x.startswith("＊") else f"({x})" for x in row["의제"][:2]]
     art = row["조문"][:6] + ([(f"외 {len(row['조문']) - 6}개 조항", "", "", "")] if len(row["조문"]) > 6 else [])
-    chk = [cut(x, 70) for x in row["확인"][:2]]
+    chk = [cut(x, 110) for x in row["확인"][:2]]
     if row["예외"]:
         arts = list(dict.fromkeys(re.findall(r"제\d+조(?:의\d+)?(?:제\d+항)?", " ".join(row["예외"]))))
         chk.append("예외: " + (", ".join(arts[:3]) if arts else "있음, 원문 확인"))
@@ -1193,10 +1390,13 @@ STAGES = ["기획·타당성", "설계·인허가", "착공 전", "시공 중", 
 
 
 def stage_sections(items):
-    """1·2번(해당·확인 필요) 항목 → 영향평가 목록, [(단계, 목록)]. 영향평가는 3번·공통에서 빼지 않는다."""
+    """1·2번(해당·확인 필요) 항목 → (행정계획 단계 영향평가, 사업·설계 단계 영향평가), [(단계, 목록)].
+    영향평가는 3번·공통에서 빼지 않는다. 한 제도가 두 단계에 걸치면(조건 분기) 두 목록에 모두 둔다."""
     first = [x for x in items if x["구분"] in ("해당", "꼭확인")]
     assess = [x for x in first if x["영향평가"]]
-    return assess, [(s, [x for x in first if x["단계"] == s and not x["영향평가"]]) for s in STAGES]
+    plan = [x for x in assess if "행정계획" in x["평가단계"]]
+    project = [x for x in assess if "사업·설계" in x["평가단계"]]
+    return (plan, project), [(s, [x for x in first if x["단계"] == s and not x["영향평가"]]) for s in STAGES]
 
 
 def under_names(ex):
@@ -1279,8 +1479,9 @@ def head_lines(r):
 
 
 # ---------- 대항목 4개 → 소항목. 번호·순서는 여기 한 곳 ----------
-MAJORS = [("계획", ["추진법령", "영향평가", "기획·타당성"]),
-          ("설계", ["설계·인허가"]),
+PLAN_ASSESS, PROJ_ASSESS = "영향평가·협의 — 행정계획 단계", "영향평가·협의 — 사업·설계 단계"
+MAJORS = [("계획", ["추진법령", PLAN_ASSESS, "기획·타당성"]),
+          ("설계", [PROJ_ASSESS, "설계·인허가"]),
           ("공사", ["착공 전", "시공 중"]),
           ("기타", ["준공·유지관리", "공통 의무", "추가 확인 시 판정", "규모 미달 제외"])]
 
@@ -1288,8 +1489,8 @@ MAJORS = [("계획", ["추진법령", "영향평가", "기획·타당성"]),
 def outline(r):
     """[(대항목 번호, 이름, [(소항목 번호, 이름, 항목 목록)])] — 추진법령은 후보, 규모 미달은 제외 목록"""
     items = r["항목"]
-    assess, stages = stage_sections(items)
-    body = {"추진법령": r["추진법령"], "영향평가": assess, **dict(stages),
+    (plan, project), stages = stage_sections(items)
+    body = {"추진법령": r["추진법령"], PLAN_ASSESS: plan, PROJ_ASSESS: project, **dict(stages),
             "공통 의무": [x for x in items if x["구분"] == "공통"],
             "추가 확인 시 판정": [x for x in items if x["구분"] == "입력확인"], "규모 미달 제외": r["제외"]}
     return [(m, major, [(f"{m}-{n}", name, body[name]) for n, name in enumerate(subs, 1)])
@@ -1357,10 +1558,18 @@ def render_lookup_detail(A):
     return o
 
 
+def driver_line(d):
+    """후보 한 줄: '1위 · 확인됨 · 의제 가능 확정 37건, 확인 필요 8건'"""
+    return f"{d['순위']}위{'(동률)' if d['동률'] else ''} · {d['상태']} · 의제 가능 {d['확정수']}건" + (f" + 확인 필요 {d['미확정수']}건" if d["미확정수"] else "")
+
+
 def driver_note(r):
     n = len(r["추진법령"])
     if n:
-        return "후보 %d개. %s근거법 확인 후 해당하는 것의 의제를 적용." % (n, "세부 유형 모름 — " if r.get("세부유형_모름") else "")
+        pick = next((d for d in r["추진법령"] if d["선택"]), None)
+        return ("%d개 후보를 의제 가능 범위가 넓은 순으로 제안. 선택 가능 여부는 사업 요건 확인 필요. %s%s" % (
+            n, "세부 유형 모름 — 후보 전부. " if r.get("세부유형_모름") else "",
+            f"선택: {pick['인허가']} — 아래 ＊의제는 이 기준." if pick else "하나를 고르면 ＊의제 표시가 그 기준으로 바뀜(CLI: --driver 후보id)."))
     return "시설을 고르면 후보 표시." if r["추진법령_시설미정"] else "이 시설·사업방식의 후보 없음. 사업 근거법 확인 필요."
 
 
@@ -1371,7 +1580,7 @@ def link_ref(x, fmt):
 def driver_md(r, head):
     o = [f"## {head}", "", driver_note(r), ""]
     for d in r["추진법령"]:
-        o.append(f"- **{d['인허가']}** — {d['법령']} {link_ref(d['조문'], md_ref)}" + (f" ({d['비고']})" if d["비고"] else ""))
+        o.append(f"- **{d['인허가']}**{' ◀ 선택' if d['선택'] else ''} — {d['법령']} {link_ref(d['조문'], md_ref)} — {driver_line(d)} [`{d['id']}`]" + (f" ({d['비고']})" if d["비고"] else ""))
         if d["의제대상"]:
             arts = ", ".join(link_ref(x, md_ref) for x in d["의제조항"])
             o += ["", f"  <details><summary>이 인허가로 의제되는 것 — {len(d['의제대상'])}개 법령 (의제 조항 {', '.join(x['조'] for x in d['의제조항'])})</summary>", "",
@@ -1385,8 +1594,10 @@ def driver_md(r, head):
 def driver_html(r, head):
     o = ["<h2>%s</h2><p class=small>%s</p><ul>" % (_h(head), _h(driver_note(r)))]
     for d in r["추진법령"]:
-        o.append("<li><b>%s</b> — %s %s%s" % (_h(d["인허가"]), _h(d["법령"]), link_ref(d["조문"], html_ref),
-                                              _h(" (%s)" % d["비고"]) if d["비고"] else ""))
+        o.append("<li><b>%s</b> — %s %s <span class=small>— %s</span>%s <button type=button class=pick data-driver=\"%s\"%s>%s</button>" % (
+            _h(d["인허가"]), _h(d["법령"]), link_ref(d["조문"], html_ref), _h(driver_line(d)),
+            _h(" (%s)" % d["비고"]) if d["비고"] else "", _h(d["id"]), " data-selected=1" if d["선택"] else "",
+            "선택 해제" if d["선택"] else "이것으로 보기"))
         if d["의제대상"]:
             o.append("<details><summary>이 인허가로 의제되는 것 — %d개 법령</summary><p class=small>의제 조항 %s</p><ul>%s</ul></details>" % (
                 len(d["의제대상"]), ", ".join(link_ref(x, html_ref) for x in d["의제조항"]),
@@ -1421,7 +1632,7 @@ def section_md(r, no, name, rs):
               "| " + " | ".join(EXCLUDED_COLS) + " |", "|---|---|---|"]
         return o + ["| " + " | ".join(esc(x) for x in row) + " |" for row in excluded_table_rows(rs)] + ["", "</details>", ""]
     o += law_table(rs) if rs else ["없음", ""]
-    if name == "영향평가" and under_names(r["제외"]):
+    if name == PROJ_ASSESS and under_names(r["제외"]):
         o += [under_names(r["제외"]), ""]
     return o
 
@@ -1465,6 +1676,8 @@ HTML_CSS = """
 .lc-result ul{margin:.3em 0 .5em 1.2em;padding:0}
 .lc-result .small{color:#52606d;font-size:.9em}
 .lc-result a.jo{color:#2b6cb0}
+.lc-result button.pick{font:inherit;font-size:.85em;margin-left:.4em;padding:.05em .6em;border:1px solid #2b6cb0;border-radius:4px;background:#fff;color:#2b6cb0;cursor:pointer}
+.lc-result button.pick[data-selected]{background:#2b6cb0;color:#fff}
 .lc-result details.major{border:0;padding:0;background:none;margin:1.2em 0}
 .lc-result details.major>summary{font-size:1.25em;padding:.3em .6em;background:#e2e8f0;border-radius:6px}
 @media print{.lc-result details{border:none}.lc-result details>summary{display:none}}
@@ -1509,7 +1722,7 @@ def section_html(r, no, name, rs):
         return head + ("<details><summary>펼치기 — %d건. 규모 입력 오류·합산 규정 시 재확인</summary><table><thead><tr>%s</tr></thead>"
                        "<tbody>%s</tbody></table></details>" % (S["규모미달_제외_항목"], "".join("<th>%s</th>" % c for c in EXCLUDED_COLS), rows))
     body = _html_law_table(rs) if rs else "<p>없음</p>"
-    if name == "영향평가" and under_names(r["제외"]):
+    if name == PROJ_ASSESS and under_names(r["제외"]):
         body += "<p class=small>%s</p>" % _h(under_names(r["제외"]))
     return head + body
 
@@ -1614,6 +1827,7 @@ def main():
     ap.add_argument("--out", help="결과 저장 폴더(없으면 표준출력에 md)")
     ap.add_argument("--format", choices=["json", "md", "both"], default="md")
     ap.add_argument("--selfcheck", action="store_true")
+    ap.add_argument("--driver", help="추진법령 후보 id(결과의 '추진법령' 목록). 고르면 ＊의제 표시가 그 기준으로 바뀐다")
     ap.add_argument("--merged", help="요인 파일 경로(기본 curated/screening/factors.merged.json)")
     ap.add_argument("--form", help="입력 양식 경로(기본 curated/screening/input-form.json)")
     a = ap.parse_args()
@@ -1627,6 +1841,8 @@ def main():
     if not a.input:
         ap.error("입력 JSON 경로가 필요하다")
     raw = json.loads(Path(a.input).read_text(encoding="utf-8"))
+    if a.driver:
+        raw["선택추진법령"] = a.driver
     r = screen(raw)
     if a.out:
         out = Path(a.out)
