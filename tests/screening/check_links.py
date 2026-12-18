@@ -2,7 +2,7 @@
 """S12 ②③: 조문 링크 전수 검사 + 단계 미지정 검사 (check 소유).
 대상: 병합 요인 전체(입력과 무관) + driver-map 후보 전체의 조문·의제 조항·의제 대상 + s12 사례 출력(JSON·md).
 링크는 laws/ 원문의 조로 풀려야 하고, 주소는 law.go.kr/법령/<법령명>/<제N조>.
-삭제된 조는 KNOWN_DELETED(원문이 그 조를 인용하거나 시행 예정 삭제)이면서 화면에 표시(삭제·'시행 전' 경고)가 붙을 때만 허용.
+삭제된 조는 KNOWN_DELETED(의제 조항 원문이 그 조를 인용)이면서 화면에 '삭제' 표시가 붙을 때만 허용.
 실행: python -X utf8 -I tests/screening/check_links.py
 """
 import json, re, subprocess, sys, tempfile
@@ -19,8 +19,7 @@ STAGES = ["기획·타당성", "설계·인허가", "착공 전", "시공 중", 
 KNOWN_DELETED = {("매장유산 보호 및 조사에 관한 법률", "제8조"),      # 도로법 제29조 의제 원문이 인용
                  ("산림자원의 조성 및 관리에 관한 법률", "제45조"),  # 도시개발법 제19조 등 의제 원문이 인용
                  ("산림자원의 조성 및 관리에 관한 법률", "제46조"),
-                 ("체육시설의 설치ㆍ이용에 관한 법률", "제15조"),
-                 ("산림자원의 조성 및 관리에 관한 법률", "제9조")}   # 삭제 2027-05-13 시행(시행 전)
+                 ("체육시설의 설치ㆍ이용에 관한 법률", "제15조")}
 have = {norm(p.name) for p in (ROOT / "laws").iterdir()}
 bad, checked, unlinked = Counter(), set(), Counter()
 
@@ -31,7 +30,7 @@ def check(law, jo, where):
         bad[(law, jo, "원문에서 못 찾음", where)] += 1
         return
     text = a.get("본문") or a.get("text") or a.get("원문") or ""
-    marked = a.get("삭제") or "시행 전" in a.get("경고", "")
+    marked = a.get("삭제")
     if re.match(r"\s*(#+.*\n)?\s*삭제\s*<", text) and not ((norm(law), jo) in {(norm(a), b) for a, b in KNOWN_DELETED} and marked):
         bad[(law, jo, "삭제된 조", where)] += 1
     m = re.match(r"https://www\.law\.go\.kr/법령/([^/]+)/(제\d+조(?:의\d+)?)$", unquote(a.get("url", "")))

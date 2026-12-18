@@ -49,5 +49,6 @@ table.sum{width:100%;border-collapse:collapse;font-size:14px;background:#fff}tab
 #jodlg::backdrop{background:rgba(0,0,0,.4)}
 .johead{display:flex;justify-content:space-between;align-items:center;gap:1em}.johead h3{margin:0;font-size:1.05em}
 #joBody{white-space:pre-wrap;max-height:60vh;overflow:auto;line-height:1.6;margin:.8em 0;border-top:1px solid var(--line);padding-top:.8em}
-.jowarn{border:1px solid #c53030;background:#fff5f5;color:#9b2c2c;border-radius:6px;padding:.5em .8em}
-#joLink.strong{display:inline-block;font-weight:700;border:2px solid #2b6cb0;border-radius:6px;padding:.3em .8em}
+.jonext{border:1px solid #c05621;background:#fffaf0;border-radius:6px;padding:.4em .8em;margin:.6em 0}.jonext summary{cursor:pointer;font-weight:700;color:#9c4221}
+#joNextBody{white-space:pre-wrap;max-height:40vh;overflow:auto;line-height:1.6;margin-top:.5em}
+#joBody{max-height:45vh}

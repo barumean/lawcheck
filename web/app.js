@@ -209,7 +209,7 @@ async function openArticle(law, jo, url) {
   const dlg = $("jodlg");
   $("joTitle").textContent = `${law} ${jo}`;
   $("joBody").textContent = "불러오는 중";
-  $("joWarn").hidden = true; $("joLink").classList.remove("strong"); $("joLink").textContent = "법제처에서 보기";
+  $("joNext").hidden = true; $("joNext").open = false;
   $("joLink").href = url;
   if (!dlg.open) dlg.showModal();
   try {
@@ -218,9 +218,11 @@ async function openArticle(law, jo, url) {
     if (!r.ok) throw new Error(d.error || "조문을 읽지 못함");
     $("joTitle").textContent = `${d["법령"]} ${d["조"]}${d["제목"] ? ` (${d["제목"]})` : ""}`;
     $("joBody").textContent = d["삭제"] ? `삭제된 조(원문 인용 그대로)\n${d["본문"]}` : d["본문"];
-    if (d["경고"]) {
-      $("joWarn").textContent = d["경고"]; $("joWarn").hidden = false;
-      $("joLink").classList.add("strong"); $("joLink").textContent = "법제처 현행 조문 보기";
+    const next = d["개정예정"];
+    if (next) {
+      const later = arr(next["추가시행일"]);
+      $("joNextTitle").textContent = `개정 예정(시행일 ${next["시행일"] || "미상"})` + (later.length ? ` — 일부 항·호는 ${later.join(", ")} 시행` : "");
+      $("joNextBody").textContent = next["본문"]; $("joNext").hidden = false;
     }
     $("joBody").scrollTop = 0;
   } catch (e) { $("joBody").textContent = String(e.message || e); }

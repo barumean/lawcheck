@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# legalize-kr 저장소에서 data/law-list.tsv에 등재된 법령을 다시 받아와 laws/를 갱신하고
-# 인덱스(data/laws.json, data/consolidations.json)를 재생성한다.
+# legalize-kr 저장소를 받아 data/law-list.tsv 법령의 현행본(laws/)과 시행 예정본(laws-pending/)을
+# 만들고(scripts/build_current.py) 인덱스·그래프·상태·lawcode 를 다시 만든다.
+# legalize-kr 파일을 laws/ 로 그대로 복사하지 않는다(시행 전 개정이 섞여 있다).
 #
 # 사용법: scripts/sync.sh [legalize-kr 클론 경로]
-#   경로를 주지 않으면 .cache/legalize-kr에 shallow clone/pull 한다.
+#   경로를 주지 않으면 .cache/legalize-kr 를 이력 포함(파일 내용은 필요할 때)으로 clone/fetch 한다.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -12,38 +13,21 @@ REPO_URL="https://github.com/legalize-kr/legalize-kr.git"
 
 if [ ! -d "$SRC/.git" ]; then
   mkdir -p "$(dirname "$SRC")"
-  git clone --depth 1 "$REPO_URL" "$SRC"
+  git clone --filter=blob:none "$REPO_URL" "$SRC"
 else
   # legalize-kr는 force-push가 있을 수 있어 fetch + hard reset으로 동기화한다
-  git -C "$SRC" fetch --depth 1 origin main
+  if [ "$(git -C "$SRC" rev-parse --is-shallow-repository)" = "true" ]; then
+    git -C "$SRC" fetch --unshallow --filter=blob:none origin
+  fi
+  git -C "$SRC" fetch origin main
   git -C "$SRC" reset --hard origin/main
 fi
 
-missing=0
-while IFS=$'\t' read -r _cat name; do
-  name="${name%$'\r'}"   # CRLF 체크아웃 방어: \r이 붙으면 기존 폴더를 전부 지우게 된다
-  [ -z "$name" ] && continue
-  if [ -d "$SRC/kr/$name" ]; then
-    mkdir -p "$ROOT/laws/$name"
-    rm -f "$ROOT/laws/$name"/*.md
-    cp "$SRC/kr/$name"/*.md "$ROOT/laws/$name/"
-  else
-    echo "누락: $name (legalize-kr에 디렉토리 없음)" >&2
-    missing=1
-  fi
-done < "$ROOT/data/law-list.tsv"
-
-# 목록에서 빠진 법령 디렉토리는 정리한다
-for d in "$ROOT"/laws/*/; do
-  name="$(basename "$d")"
-  if ! tr -d '\r' < "$ROOT/data/law-list.tsv" | grep -q $'\t'"$name"'$'; then
-    echo "목록에 없어 삭제: laws/$name" >&2
-    rm -rf "$d"
-  fi
-done
-
 PY="$(command -v python3 || command -v python)"   # Windows에는 python3가 없는 경우가 있다
-"$PY" "$ROOT/scripts/build_index.py"
-"$PY" "$ROOT/scripts/build_consolidation_graph.py"
-"$PY" "$ROOT/scripts/build_lawcode.py"
+missing=0
+"$PY" -X utf8 "$ROOT/scripts/build_current.py" --src "$SRC" || missing=1
+"$PY" -X utf8 "$ROOT/scripts/build_index.py"
+"$PY" -X utf8 "$ROOT/scripts/build_consolidation_graph.py"
+"$PY" -X utf8 "$ROOT/scripts/build_law_status.py"
+"$PY" -X utf8 "$ROOT/scripts/build_lawcode.py"
 [ "$missing" -eq 0 ] && echo "동기화 완료" || { echo "일부 법령 누락 — 위 로그 확인" >&2; exit 1; }

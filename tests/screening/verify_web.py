@@ -140,11 +140,15 @@ def run(base, proc):
         h = r.get("html", "")
         rec("결과 HTML 외부 참조 없음", not re.findall(r'<(?:script|link|img)[^>]+(?:src|href)="https?://', h))
         rec("결과 HTML <details> 접기 포함", "<details" in h)
-    # 5 check.py 와 동일성
+    # 5 check.py 와 동일성 — 실시간 조회는 한쪽만 실패할 수 있어 양쪽 다 끄고 비교
+    s, b, _ = req(base, "/api/check", "POST", json.dumps({**CARD, "_옵션": {"조회": False}}, ensure_ascii=False))
+    try: r = json.loads(b.decode("utf8")) if s == 200 else None
+    except Exception: r = None
+    rec("/api/check 조회 끔 정상", isinstance(r, dict), f"status={s}")
     if isinstance(r, dict):
         with tempfile.TemporaryDirectory() as td:
             cf = Path(td) / "c.json"; cf.write_text(json.dumps(CARD, ensure_ascii=False), encoding="utf8")
-            subprocess.run([sys.executable, "-X", "utf8", "-I", str(ROOT / "scripts/check.py"), str(cf), "--out", td, "--format", "both"],
+            subprocess.run([sys.executable, "-X", "utf8", "-I", str(ROOT / "scripts/check.py"), str(cf), "--out", td, "--format", "both", "--no-lookup"],
                            cwd=ROOT, capture_output=True, timeout=300)
             js = [p for p in Path(td).glob("*.json") if p.name != "c.json"]
             mds = [p for p in Path(td).glob("*.md")]
@@ -231,12 +235,21 @@ def run(base, proc):
             and str(a.get("url", "")).startswith("https://www.law.go.kr/법령/"), f"status={s}")
         rec(f"/api/article 응답에 키·로컬 경로 없음 {jo}", not leaks(b) and str(ROOT).encode() not in b and b"Users" not in b)
         rec("/api/article JSON 형식·CORS 미허용", "json" in h.get("Content-Type", "") and "Access-Control-Allow-Origin" not in h, h.get("Content-Type", ""))
-    for law, jo, want in (("매장유산 보호 및 조사에 관한 법률", "제8조", "삭제"), ("산림자원의 조성 및 관리에 관한 법률", "제9조", "시행 전")):
-        s, b, _ = art(law, jo)
-        try: a = json.loads(b.decode("utf8"))
-        except Exception: a = {}
-        ok = a.get("삭제") is True if want == "삭제" else (a.get("삭제") is False and want in a.get("경고", ""))
-        rec(f"/api/article 표시({want}) {law[:6]} {jo}", s == 200 and ok, f"status={s}")
+    def one(law, jo):
+        s_, b_, _ = art(law, jo)
+        try: return s_, json.loads(b_.decode("utf8"))
+        except Exception: return s_, {}
+    s, a = one("매장유산 보호 및 조사에 관한 법률", "제8조")
+    rec("/api/article 삭제 표시", s == 200 and a.get("삭제") is True, f"status={s}")
+    base_day = json.loads((ROOT / "curated/screening/law-status.json").read_text(encoding="utf8"))["기준일"]
+    s, a = one("산림자원의 조성 및 관리에 관한 법률", "제9조")   # 현행에는 있고 삭제는 개정 예정
+    n = a.get("개정예정") or {}
+    rec("/api/article 현행 본문 + 개정 예정(삭제)", s == 200 and a.get("삭제") is False and n.get("본문", "").startswith("삭제") and n.get("시행일", "") > base_day, f"status={s} {n.get('시행일')}")
+    s, a = one("하천법", "제46조")
+    n = a.get("개정예정") or {}
+    rec("/api/article 개정 예정 본문이 현행과 다름", s == 200 and n.get("본문") and n["본문"] != a.get("본문") and n.get("시행일", "") > base_day, f"status={s} {n.get('시행일')}")
+    s, a = one("도로법", "제25조")
+    rec("/api/article 바뀌지 않는 조는 개정예정 없음", s == 200 and a.get("개정예정") is None and "경고" not in a, f"status={s}")
     badq = [("../.env", "제1조"), ("..\\..\\.env", "제1조"), ("../../docs/PLAN", "제1조"), ("C:\\Windows\\win.ini", "제1조"), ("/etc/passwd", "제1조"),
             ("도로법/../../.env", "제1조"), ("도로법\x00", "제25조"), ("없는법", "제1조"), ("도로법", "../../.env"), ("도로법", "제25조\n제1조"),
             ("도로법", ".*"), ("도로법", "제(.*)조"), ("도로법", "제99999조"), ("도로법", "제9999조"), ("도로법", ""), ("", "제1조"),

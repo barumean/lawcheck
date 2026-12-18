@@ -17,9 +17,8 @@
 표준 라이브러리만 사용.
 """
 import argparse
-import calendar
 import html as html_lib
-from datetime import date, timedelta
+from datetime import date
 from functools import lru_cache
 import json
 import re
@@ -567,13 +566,8 @@ def law_index():
     return out
 
 
-@lru_cache(maxsize=2000)
-def article(law, jo):
-    """조 하나의 원문 → {"법령","조","제목","본문","url"} | None. 법령명은 목록과 일치해야 하고 조 번호는 '제N조(의M)'만."""
-    info = law_index().get(norm_law(law))
-    if not info or not re.fullmatch(r"제\d{1,4}조(의\d{1,3})?", str(jo)):
-        return None
-    path, title, url = info
+def article_in(path, jo):
+    """laws 형식 파일에서 조 하나 → (제목, 본문) | None (부칙 앞까지)"""
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except OSError:
@@ -589,63 +583,61 @@ def article(law, jo):
                 if x.startswith("#"):
                     break
                 body.append(x.replace("**", "").replace("\\.", "."))
-            body = "\n".join(body).strip()
-            deleted, warning = article_notice(path, title, body)
-            return {"법령": title, "조": jo, "제목": m.group(1) or "", "본문": body, "url": f"{url}/{jo}",
-                    "삭제": deleted, "경고": warning}
+            return m.group(1) or "", "\n".join(body).strip()
     return None
 
 
-DATE = r"(\d{4})\.\s*(\d{1,2})\.\s*(\d{1,2})"
-
-
-def effective_day(addendum, promulgated):
-    """부칙의 시행일 문장 → date | None (단서 '다만' 앞의 본 시행일만)"""
-    text = re.split(r"다만|제2조\s*\(", addendum)[0]
-    m = re.search(r"(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일부터 시행", text)
-    if m:
-        return date(*map(int, m.groups()))
-    m = re.search(r"공포 ?후 (\d+)(년|개월|일)이 경과한 날부터", text)
-    if not m:
-        return None
-    n, unit = int(m.group(1)), m.group(2)
-    if unit == "일":
-        return promulgated + timedelta(days=n + 1)
-    months = promulgated.year * 12 + promulgated.month - 1 + n * (12 if unit == "년" else 1)
-    y, mo = divmod(months, 12)
-    end = date(y, mo + 1, min(promulgated.day, calendar.monthrange(y, mo + 1)[1]))
-    return end + timedelta(days=1)
+TAGS = r"<[^<>]*\d{4}\.[^<>]*>|\[[^\[\]]*\d{4}\.[^\[\]]*\]"   # 개정 표시
 
 
 @lru_cache(maxsize=1)
-def status_base():
-    """(기준일, {법령(공백제거): 시행 예정 판본의 시행일})"""
-    try:
-        d = json.loads((ROOT / "curated" / "screening" / "law-status.json").read_text(encoding="utf-8"))
-        base = date.fromisoformat(d["기준일"])
-    except (OSError, ValueError, KeyError):
-        base = date.today()
-    return base, load_law_status()
+def pending_dates():
+    """(기준일, 조별 예정 시행일, 파일별 예정 시행일) — laws-pending/articles.json, dates.json(대체용)"""
+    def load(path):
+        try:
+            return json.loads((ROOT / path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+    base = str(load("curated/screening/law-status.json").get("기준일") or date.today().isoformat())
+    return base, load("laws-pending/articles.json"), load("laws-pending/dates.json")
 
 
-def article_notice(path, law, body):
-    """(삭제 여부, 경고 문구). 조문에 적힌 개정일의 부칙 시행일이 기준일 뒤면 laws/ 원문이 시행 전 개정을 담은 것."""
-    base, pending = status_base()
-    deleted = body.startswith("삭제")
-    text = path.read_text(encoding="utf-8")
-    days = []
-    for tag in re.findall(r"(?:개정|신설|삭제)\s*<?([^<>\[\]]*\d{4}\.[^<>\[\]]*)", body):
-        for y, m, d in re.findall(DATE, tag):
-            for x in re.finditer(rf"^부칙[^\n]*<[^>\n]*,\s*{y}\.{int(m)}\.{int(d)}\.?>(.*?)(?=^부칙|\Z)", text, re.M | re.S):
-                day = effective_day(x.group(1), date(int(y), int(m), int(d)))
-                if day and day > base:
-                    days.append(day.isoformat())
-    day = max(days) if days else pending.get(re.sub(r"\s+", "", law))
-    if day is None:
-        return deleted, ""
-    if deleted and days:   # 삭제 자체가 아직 시행 전
-        return False, f"시행 예정 판본(시행일 {day}) — 이 조의 삭제는 시행 전. 현행 조문은 법제처에서 확인"
-    return deleted, f"시행 예정 판본(시행일 {day or '미상'}) — 현행 조문은 법제처에서 확인"
+def pending_days(key, jo):
+    """'법령디렉토리/종류.md'의 조 → (첫 예정일, 그 뒤 예정일들). 조별 날짜가 없으면 파일 첫 예정일만."""
+    base, by_jo, by_file = pending_dates()
+    own = sorted(d for d in by_jo.get(key, {}).get(jo, []) if d > base)
+    days = own or sorted(d for d in by_file.get(key, []) if d > base)[:1]   # 파일 날짜 여러 개는 이 조의 것이 아닐 수 있음
+    return (days[0], days[1:]) if days else ("", [])
+
+
+def next_amendment(path, jo, title, body):
+    """개정 예정본(laws-pending/)의 같은 조가 현행과 다르면 {"시행일", "본문"}. 개정 표시만 다른 것은 뺀다."""
+    pend = ROOT / "laws-pending" / path.parent.name / path.name
+    if not pend.exists():
+        return None
+    plain = lambda ti, b: re.sub(r"\s", "", ti + re.sub(TAGS, "", b))
+    new = article_in(pend, jo)
+    if new and plain(*new) == plain(title, body):
+        return None
+    text = "\n".join(x for x in ((f"({new[0]})" if new[0] and new[0] != title else ""), new[1]) if x) if new else "개정 후 이 조 없음"
+    day, later = pending_days(f"{path.parent.name}/{path.name}", jo)
+    return {"시행일": day, "추가시행일": later, "본문": text}
+
+
+@lru_cache(maxsize=2000)
+def article(law, jo):
+    """조 하나의 현행 원문 → {"법령","조","제목","본문","url","삭제","개정예정"} | None.
+    법령명은 목록과 일치해야 하고 조 번호는 '제N조(의M)'만."""
+    info = law_index().get(norm_law(law))
+    if not info or not re.fullmatch(r"제\d{1,4}조(의\d{1,3})?", str(jo)):
+        return None
+    path, title, url = info
+    found = article_in(path, jo)
+    if not found:
+        return None
+    head, body = found
+    return {"법령": title, "조": jo, "제목": head, "본문": body, "url": f"{url}/{jo}",
+            "삭제": body.startswith("삭제"), "개정예정": next_amendment(path, jo, head, body)}
 
 
 REF = re.compile(r"「([^」]+)」|(같은 법 시행령|법 시행령|시행령)|(같은 법 시행규칙|법 시행규칙|시행규칙)|(같은 법)|(별표)|"
@@ -1065,7 +1057,7 @@ def screen(raw, merged=None, form=None):
         gl.append({"키": k, "질문": fi.get("질문") or (I.note.get(k) or k), "확인처": fi.get("확인처", ""),
                    "입력방식": fi.get("입력방식", "계산" if k.startswith(("파생.", "공사.")) and k in I.note else ""),
                    "법령수": len(by_law(rs)), "항목": rs})
-    return {
+    result = {
         "사업명": raw.get("사업명", ""), "주소": raw.get("주소", "") or (raw.get("답") or {}).get("기본.사업지주소", "") or raw.get("기본.사업지주소", ""), "공사구분": scope_s,
         "자동조회": lookup_status(I, raw, form),
         "요약": summary, "항목": items, "입력확인_묶음": gl, "법령": laws, "제외": excluded,
@@ -1080,6 +1072,10 @@ def screen(raw, merged=None, form=None):
         "양식에_없는_키": I.unknown_form_keys,
         "추정": estimate_lines(raw, I),
     }
+    result["대항목"] = [{"이름": major, "번호": m,
+                      "소항목": [{"번호": no, "이름": name, "id": [x["id"] for x in rs]} for no, name, rs in subs]}
+                     for m, major, subs in outline(result)]
+    return result
 
 
 def estimate_lines(raw, I):
@@ -1278,20 +1274,50 @@ def head_lines(r):
     meta = ([f"사업지 {r['주소']}"] if r["주소"] else []) + [f"공사 구분 {r['공사구분']}"]
     st = A["상태"].split(" — ")[0] if A["상태"] else ""
     meta.append(f"입지 조회 {st}" + (f"(미확인 {A['모름']}항목)" if A["모름"] and not A["입지모름_경고"] else ""))
-    warn = "입지 미확인 — 입지로 걸리는 법령은 3번에 포함. 토지이음 토지이용계획확인서로 확인 필요." if A["입지모름_경고"] else ""
+    warn = "입지 미확인 — 입지로 걸리는 법령은 '추가 확인 시 판정'에 포함. 토지이음 토지이용계획확인서로 확인 필요." if A["입지모름_경고"] else ""
     return meta, (r.get("추정") or [])[:3], warn, list(dict.fromkeys(("토지이음 토지이용계획확인서와 대조 필요. 조회에 없는 지역·지구는 '아니오'로 처리됨." if "자동 조회 값" in x else scrub(x)) for x in A["주의"]))[:2]
 
 
-def summary_rows(S, items, drivers):
-    def count(rs):
-        return len({x["법령"] for x in rs}), len(rs)
+# ---------- 대항목 4개 → 소항목. 번호·순서는 여기 한 곳 ----------
+MAJORS = [("계획", ["추진법령", "영향평가", "기획·타당성"]),
+          ("설계", ["설계·인허가"]),
+          ("공사", ["착공 전", "시공 중"]),
+          ("기타", ["준공·유지관리", "공통 의무", "추가 확인 시 판정", "규모 미달 제외"])]
+
+
+def outline(r):
+    """[(대항목 번호, 이름, [(소항목 번호, 이름, 항목 목록)])] — 추진법령은 후보, 규모 미달은 제외 목록"""
+    items = r["항목"]
     assess, stages = stage_sections(items)
-    need = lambda rs: "확인 필요 %d건 포함" % sum(1 for x in rs if x["구분"] == "꼭확인") if rs else "-"
-    return ([("0. 추진법령", len({d["법령"] for d in drivers}), len(drivers), "후보 — 사업 근거법 확인" if drivers else "-"),
-             ("1. 영향평가", *count(assess), need(assess))] +
-            [(f"2-{n}. {s}", *count(rs), need(rs)) for n, (s, rs) in enumerate(stages, 1)] +
-            [("3. 추가 확인 시 판정", S["입력확인_법령"], S["입력확인_항목"], "모르는 항목 확인 후 판정"),
-             ("4. 공통 의무", S["공통_법령"], S["공통_항목"], "폐기물·비산먼지·소음·산안·건설기술 등")])
+    body = {"추진법령": r["추진법령"], "영향평가": assess, **dict(stages),
+            "공통 의무": [x for x in items if x["구분"] == "공통"],
+            "추가 확인 시 판정": [x for x in items if x["구분"] == "입력확인"], "규모 미달 제외": r["제외"]}
+    return [(m, major, [(f"{m}-{n}", name, body[name]) for n, name in enumerate(subs, 1)])
+            for m, (major, subs) in enumerate(MAJORS, 1)]
+
+
+def sub_title(no, name):
+    return f"{no}. {name}" + ("(주된 인허가)" if name == "추진법령" else "")
+
+
+def summary_rows(r):
+    out = []
+    for m, major, subs in outline(r):
+        for no, name, rs in subs:
+            if name == "규모 미달 제외":
+                continue
+            need = sum(1 for x in rs if x.get("구분") == "꼭확인")
+            note = {"추진법령": "후보 — 사업 근거법 확인", "공통 의무": "폐기물·비산먼지·소음·산안·건설기술 등",
+                    "추가 확인 시 판정": "모르는 항목 확인 후 판정"}.get(name, f"확인 필요 {need}건 포함")
+            out.append((f"{major} {no}. {name}", len({x["법령"] for x in rs}), len(rs), note if rs else "-"))
+    return out
+
+
+EXCLUDED_COLS = ("법령 · 해야 할 것", "조문", "해당 행위·규모")
+
+
+def excluded_table_rows(ex):
+    return [(f"{law} · {duty}", art, act) for law, duty, art, act in excluded_rows(ex)]
 
 
 def render_lookup_detail(A):
@@ -1331,9 +1357,6 @@ def render_lookup_detail(A):
     return o
 
 
-DRIVER_HEAD = "0. 추진법령(주된 인허가)"
-
-
 def driver_note(r):
     n = len(r["추진법령"])
     if n:
@@ -1345,8 +1368,8 @@ def link_ref(x, fmt):
     return fmt((x["조"], x["법령"], x["조"], x["url"]))
 
 
-def driver_md(r):
-    o = [f"## {DRIVER_HEAD}", "", driver_note(r), ""]
+def driver_md(r, head):
+    o = [f"## {head}", "", driver_note(r), ""]
     for d in r["추진법령"]:
         o.append(f"- **{d['인허가']}** — {d['법령']} {link_ref(d['조문'], md_ref)}" + (f" ({d['비고']})" if d["비고"] else ""))
         if d["의제대상"]:
@@ -1359,8 +1382,8 @@ def driver_md(r):
     return o
 
 
-def driver_html(r):
-    o = ["<h2>%s</h2><p class=small>%s</p><ul>" % (_h(DRIVER_HEAD), _h(driver_note(r)))]
+def driver_html(r, head):
+    o = ["<h2>%s</h2><p class=small>%s</p><ul>" % (_h(head), _h(driver_note(r)))]
     for d in r["추진법령"]:
         o.append("<li><b>%s</b> — %s %s%s" % (_h(d["인허가"]), _h(d["법령"]), link_ref(d["조문"], html_ref),
                                               _h(" (%s)" % d["비고"]) if d["비고"] else ""))
@@ -1373,8 +1396,38 @@ def driver_html(r):
     return "".join(o)
 
 
+def section_md(r, no, name, rs):
+    S = r["요약"]
+    if name == "추진법령":
+        return driver_md(r, sub_title(no, name))
+    o = [f"## {sub_title(no, name)}", ""]
+    if name == "추가 확인 시 판정":
+        o += ["항목별 확인 결과가 '예'면 해당, '아니오'면 제외.", ""]
+        lines, groups = fold_lines(r["입력확인_묶음"])
+        if lines:
+            o += [f"- {x}" for x in lines] + [""]
+        for g in groups:
+            o += [f"<details><summary><b>{esc(g['질문'])}</b> — {g['법령수']}개 법령 · {len(g['항목'])}건"
+                  f"{' · 확인처 ' + esc(g['확인처']) if g['확인처'] else ''}</summary>", ""]
+            o += law_table(g["항목"], 4) + ["</details>", ""]
+        return o if r["입력확인_묶음"] else o + ["없음", ""]
+    if name == "공통 의무":
+        return o + [f"<details><summary>펼치기 — {S['공통_법령']}개 법령 · {S['공통_항목']}건</summary>", ""] + \
+            (law_table(rs) if rs else ["없음", ""]) + ["</details>", ""]
+    if name == "규모 미달 제외":
+        if not rs:
+            return o + ["없음", ""]
+        o += [f"<details><summary>펼치기 — {S['규모미달_제외_항목']}건. 규모 입력 오류·합산 규정 시 재확인</summary>", "",
+              "| " + " | ".join(EXCLUDED_COLS) + " |", "|---|---|---|"]
+        return o + ["| " + " | ".join(esc(x) for x in row) + " |" for row in excluded_table_rows(rs)] + ["", "</details>", ""]
+    o += law_table(rs) if rs else ["없음", ""]
+    if name == "영향평가" and under_names(r["제외"]):
+        o += [under_names(r["제외"]), ""]
+    return o
+
+
 def render_md(r):
-    S, items = r["요약"], r["항목"]
+    S = r["요약"]
     meta, est, warn, notes = head_lines(r)
     o = [f"# 인허가 검토 대상 — {r['사업명'] or r['주소'] or '(사업명 없음)'}", "", " · ".join(meta), ""]
     if est:
@@ -1382,34 +1435,12 @@ def render_md(r):
     if warn:
         o += [f"**{warn}**", ""]
     o += ["| 구분 | 법령 | 항목 | 내용 |", "|---|---|---|---|"]
-    o += [f"| {a} | {b} | {c} | {d} |" for a, b, c, d in summary_rows(S, items, r["추진법령"])]
-    o += ["", f"1·2 합계 {S['첫화면_법령']}개 법령. 규모 미달 제외 {S['규모미달_제외_항목']}건.", ""]
-    o += driver_md(r)
-    assess, stages = stage_sections(items)
-    o += ["## 1. 영향평가", ""] + (law_table(assess) if assess else ["없음", ""])
-    if under_names(r["제외"]):
-        o += [under_names(r["제외"]), ""]
-    for n, (s, rs) in enumerate(stages, 1):
-        o += [f"## 2-{n}. {s}", ""] + (law_table(rs) if rs else ["없음", ""])
-    o += ["## 3. 추가 확인 시 판정", "", "항목별 확인 결과가 '예'면 해당, '아니오'면 제외.", ""]
-    lines, groups = fold_lines(r["입력확인_묶음"])
-    if lines:
-        o += [f"- {x}" for x in lines] + [""]
-    for g in groups:
-        o += [f"<details><summary><b>{esc(g['질문'])}</b> — {g['법령수']}개 법령 · {len(g['항목'])}건"
-              f"{' · 확인처 ' + esc(g['확인처']) if g['확인처'] else ''}</summary>", ""]
-        o += law_table(g["항목"], 4)
-        o += ["</details>", ""]
-    if not r["입력확인_묶음"]:
-        o += ["없음", ""]
-    com = [x for x in items if x["구분"] == "공통"]
-    o += [f"## 4. 공통 의무 ({S['공통_법령']}개 법령 · {S['공통_항목']}건)", "", "<details><summary>펼치기</summary>", ""]
-    o += (law_table(com) if com else ["없음", ""]) + ["</details>", ""]
-    if r["제외"]:
-        o += [f"## 5. 규모 미달 제외 ({S['규모미달_제외_항목']}건)", "", "<details><summary>펼치기 — 규모 입력 오류·합산 규정 시 재확인</summary>", "",
-              "| 법령 | 해야 할 것 | 조문 | 해당 행위·규모 |", "|---|---|---|---|"]
-        o += ["| " + " | ".join(esc(x) for x in row) + " |" for row in excluded_rows(r["제외"])]
-        o += ["", "</details>", ""]
+    o += [f"| {a} | {b} | {c} | {d} |" for a, b, c, d in summary_rows(r)]
+    o += ["", f"펼쳐 보이는 구역 {S['첫화면_법령']}개 법령. 규모 미달 제외 {S['규모미달_제외_항목']}건.", ""]
+    for m, major, subs in outline(r):
+        o += [f"# {m}. {major}", ""]
+        for no, name, rs in subs:
+            o += section_md(r, no, name, rs)
     o += render_lookup_detail(r["자동조회"])
     if notes:
         o += ["## 주의", ""] + [f"- {x}" for x in notes] + [""]
@@ -1434,6 +1465,8 @@ HTML_CSS = """
 .lc-result ul{margin:.3em 0 .5em 1.2em;padding:0}
 .lc-result .small{color:#52606d;font-size:.9em}
 .lc-result a.jo{color:#2b6cb0}
+.lc-result details.major{border:0;padding:0;background:none;margin:1.2em 0}
+.lc-result details.major>summary{font-size:1.25em;padding:.3em .6em;background:#e2e8f0;border-radius:6px}
 @media print{.lc-result details{border:none}.lc-result details>summary{display:none}}
 """
 
@@ -1452,9 +1485,38 @@ def _html_law_table(rs):
     return "".join(o)
 
 
+def section_html(r, no, name, rs):
+    S = r["요약"]
+    if name == "추진법령":
+        return driver_html(r, sub_title(no, name))
+    head = "<h2>%s</h2>" % _h(sub_title(no, name))
+    if name == "추가 확인 시 판정":
+        o = [head, "<p class=small>항목별 확인 결과가 ‘예’면 해당, ‘아니오’면 제외.</p>"]
+        lines, groups = fold_lines(r["입력확인_묶음"])
+        o += ["<p>%s</p>" % _h(x) for x in lines]
+        for g in groups:
+            o.append("<details><summary>%s <span class=small>— %d개 법령 · %d건%s</span></summary>%s</details>" % (
+                _h(g["질문"]), g["법령수"], len(g["항목"]), (" · 확인처 " + _h(g["확인처"])) if g["확인처"] else "",
+                _html_law_table(g["항목"])))
+        return "".join(o) + ("" if r["입력확인_묶음"] else "<p>없음</p>")
+    if name == "공통 의무":
+        return head + "<details><summary>펼치기 — %d개 법령 · %d건</summary>%s</details>" % (
+            S["공통_법령"], S["공통_항목"], _html_law_table(rs) if rs else "<p>없음</p>")
+    if name == "규모 미달 제외":
+        if not rs:
+            return head + "<p>없음</p>"
+        rows = "".join("<tr>%s</tr>" % "".join("<td>%s</td>" % _h(x) for x in row) for row in excluded_table_rows(rs))
+        return head + ("<details><summary>펼치기 — %d건. 규모 입력 오류·합산 규정 시 재확인</summary><table><thead><tr>%s</tr></thead>"
+                       "<tbody>%s</tbody></table></details>" % (S["규모미달_제외_항목"], "".join("<th>%s</th>" % c for c in EXCLUDED_COLS), rows))
+    body = _html_law_table(rs) if rs else "<p>없음</p>"
+    if name == "영향평가" and under_names(r["제외"]):
+        body += "<p class=small>%s</p>" % _h(under_names(r["제외"]))
+    return head + body
+
+
 def render_html(r, standalone=False):
     """결과를 HTML로. 기본은 화면에 끼워 넣는 조각(<style> 포함), standalone=True면 저장·인쇄용 전체 문서."""
-    S, A, items = r["요약"], r["자동조회"], r["항목"]
+    S, A = r["요약"], r["자동조회"]
     meta, est, warn, notes = head_lines(r)
     o = ['<div class="lc-result"><style>%s</style>' % HTML_CSS, "<h1>인허가 검토 대상 — %s</h1>" % _h(r["사업명"] or r["주소"] or "(사업명 없음)"),
          '<p class="small">%s</p>' % _h(" · ".join(meta))]
@@ -1463,33 +1525,11 @@ def render_html(r, standalone=False):
     if warn:
         o.append('<div class="warn"><b>%s</b></div>' % _h(warn))
     o.append("<table><thead><tr><th>구분</th><th>법령</th><th>항목</th><th>내용</th></tr></thead><tbody>%s</tbody></table>" % "".join(
-        "<tr><td>%s</td><td class=n>%d</td><td class=n>%d</td><td>%s</td></tr>" % (_h(a), b, c, _h(d)) for a, b, c, d in summary_rows(S, items, r["추진법령"])))
-    o.append('<p class="small">1·2 합계 %d개 법령. 규모 미달 제외 %d건.</p>' % (S["첫화면_법령"], S["규모미달_제외_항목"]))
-    o.append(driver_html(r))
-    assess, stages = stage_sections(items)
-    o.append("<h2>1. 영향평가</h2>" + (_html_law_table(assess) if assess else "<p>없음</p>"))
-    if under_names(r["제외"]):
-        o.append("<p class=small>%s</p>" % _h(under_names(r["제외"])))
-    o.append("<h2>2. 단계별</h2>")
-    for n, (s, rs) in enumerate(stages, 1):
-        o.append("<details%s><summary>2-%d. %s <span class=small>— %d건</span></summary>%s</details>" % (
-            " open" if rs else "", n, _h(s), len(rs), _html_law_table(rs) if rs else "<p>없음</p>"))
-    o.append("<h2>3. 추가 확인 시 판정</h2><p class=small>항목별 확인 결과가 ‘예’면 해당, ‘아니오’면 제외.</p>")
-    lines, groups = fold_lines(r["입력확인_묶음"])
-    o += ["<p>%s</p>" % _h(x) for x in lines]
-    for g in groups:
-        o.append("<details><summary>%s <span class=small>— %d개 법령 · %d건%s</span></summary>%s</details>" % (
-            _h(g["질문"]), g["법령수"], len(g["항목"]), (" · 확인처 " + _h(g["확인처"])) if g["확인처"] else "",
-            _html_law_table(g["항목"])))
-    if not r["입력확인_묶음"]:
-        o.append("<p>없음</p>")
-    com = [x for x in items if x["구분"] == "공통"]
-    o.append("<h2>4. 공통 의무 (%d개 법령 · %d건)</h2><details><summary>펼치기</summary>%s</details>" % (
-        S["공통_법령"], S["공통_항목"], _html_law_table(com) if com else "<p>없음</p>"))
-    if r["제외"]:
-        rows = "".join("<tr>%s</tr>" % "".join("<td>%s</td>" % _h(x) for x in row) for row in excluded_rows(r["제외"]))
-        o.append("<h2>5. 규모 미달 제외 (%d건)</h2><details><summary>펼치기 — 규모 입력 오류·합산 규정 시 재확인</summary>"
-                 "<table><thead><tr><th>법령</th><th>해야 할 것</th><th>조문</th><th>해당 행위·규모</th></tr></thead><tbody>%s</tbody></table></details>" % (S["규모미달_제외_항목"], rows))
+        "<tr><td>%s</td><td class=n>%d</td><td class=n>%d</td><td>%s</td></tr>" % (_h(a), b, c, _h(d)) for a, b, c, d in summary_rows(r)))
+    o.append('<p class="small">펼쳐 보이는 구역 %d개 법령. 규모 미달 제외 %d건.</p>' % (S["첫화면_법령"], S["규모미달_제외_항목"]))
+    for m, major, subs in outline(r):
+        o.append("<details class=major open><summary>%d. %s</summary>%s</details>" % (
+            m, _h(major), "".join(section_html(r, no, name, rs) for no, name, rs in subs)))
     o.append(_html_lookup_detail(A))
     if notes:
         o.append("<h2>주의</h2><ul>%s</ul>" % "".join("<li>%s</li>" % _h(x) for x in notes))
