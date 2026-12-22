@@ -142,6 +142,7 @@ SPEC_ROWS = [
  ("입지.급경사지붕괴위험지역","입지","예아니오","급경사지 붕괴위험지역입니까?",YN,"시·군청 재난안전과 고시",["토목","건축"],False,""),
  ("입지.토지거래허가구역","입지","예아니오","토지거래허가구역입니까?",YN,TUCHI+" 또는 시·군청 고시",["토목","건축"],False,"토지를 새로 취득하는 경우"),
  ("입지.특정도서","입지","예아니오","특정도서(독도 등 환경부 지정 도서)입니까?",YN,"환경부 고시",["토목","건축"],False,""),
+ ("입지.무인도서","입지","예아니오","무인도서(사람이 살지 않는 섬)에서 하는 사업입니까?",YN,"해양수산부 무인도서 관리유형 고시",["토목","건축"],False,"섬 사업이면 '예'. 관리유형(절대보전·준보전·이용가능·개발가능)에 따라 허용 행위가 다름"),
  # ── 이력 ──
  ("규모.총사업비_억원","규모","숫자","총사업비(억원)",[],"사업계획서·예산서",["토목","건축"],True,"보상비·설계비 포함. 모르면 비움(공사비로 봄)"),
  ("규모.국고_억원","규모","숫자","국가 재정지원 규모(억원)",[],"예산서·보조금 신청서",["토목","건축"],False,"예비타당성조사 요건 확인용"),
@@ -179,7 +180,7 @@ for _i, _r in enumerate(SPEC_ROWS):
 # v2: 사용자가 채우는 칸 (나머지 입지는 주소로 자동 조회, 조회 안 되면 모름)
 USER_ASK = ["기본.사업지주소","공사.구분","공사.시설","공사.세부유형","공사.건축행위","공사.건축물용도","공사.행위","공사.사업방식",
             "규모.부지면적_m2","규모.연면적_m2","규모.층수","규모.높이_m","규모.굴착깊이_m","규모.길이_m","규모.공사비_억원","규모.총사업비_억원","규모.국고_억원",
-            "입지.공유수면","입지.도로접함","이력.기존협의","이력.인접사업"]
+            "입지.공유수면","입지.무인도서","입지.도로접함","이력.기존협의","이력.인접사업"]
 FROM_ADDR = ["기본.소재지_시도","기본.소재지_시군구"]
 def _zone_map():
     try:
@@ -477,6 +478,7 @@ def merge(files):
             "출처": [x["id"] for x in xs],
             "단계": next((x["단계"] for x in xs if x.get("단계")), ""),
             "평가단계": uniq([c.get("평가단계") for c in conds]),
+            **({"연동판정": uniq([v for x in xs for v in x.get("연동판정", [])])} if any(x.get("연동판정") for x in xs) else {}),
         })
     return raw, merged
 
@@ -529,6 +531,22 @@ def apply_refine(merged):
         it["조건"].append({"출처": base.get("출처", []), "분야": base.get("분야", ""),
                          **{k: base[k] for k in CARRY if base.get(k)}, **r["조건"]})   # 추가 조건도 같은 출처의 시기·단계를 이어받는다
         note(it, "조건 추가(OR): " + r["근거"])
+    for r in R.get("시기_교체", []):   # S15a: 시기 문구·확인 표시를 고친다(요인 파일은 idea 소유라 여기서 덧씌움)
+        it = byid.get(r["id"])
+        if not it: ERR.append("refine 시기_교체: id 없음 " + r["id"]); continue
+        for n, c in enumerate(it["조건"]):
+            if r.get("조건번호") not in (None, n): continue
+            if "시기" in r: c["시기"] = r["시기"]
+            if "시기확인" in r: c["시기확인"] = r["시기확인"]
+        note(it, "시기 교체: " + r["근거"])
+    for r in R.get("규모표기_교체", []):   # S15a: 규모기준의 표기 문구만 고친다(판정 값은 그대로)
+        it = byid.get(r["id"])
+        if not it: ERR.append("refine 규모표기_교체: id 없음 " + r["id"]); continue
+        c = it["조건"][r["조건번호"]]
+        crit = c.get("규모기준")
+        if not isinstance(crit, list) or not crit: ERR.append("refine 규모표기_교체: 규모기준 없음 " + r["id"]); continue
+        crit[0]["표기"] = r["표기"]
+        note(it, "규모 표기 교체: " + r["근거"])
     for g, pats in (R.get("묶음") or {}).items():
         for it in merged:
             for pt in pats:
@@ -536,6 +554,47 @@ def apply_refine(merged):
                 if law_key(it["법령"]) == law_key(lw) and it["조문"].startswith(art):
                     it["묶음"] = g; break
     return [it for it in merged if it["id"] not in drop], log
+
+COST_LINK = os.path.join(ROOT, "curated", "screening", "cost-link.json")
+COST_BASIS = os.path.join(ROOT, "curated", "screening", "cost-basis.json")
+
+
+def _art_hit(tok, text):
+    """조문 문자열에서 '제N조' 토큰이 다른 번호(제39조 vs 제9조, 제9조의2)와 섞이지 않게 찾는다"""
+    return re.search(r"(?<![0-9])" + re.escape(tok) + r"(?![0-9]|의)", text) is not None if tok[-1] == "조" else tok in text
+
+
+def apply_cost_links(merged):
+    """cost-link.json(법령·조문 → 비용산출근거 id)을 항목에 붙인다. 기준 id는 cost-basis.json에 있어야 한다."""
+    if not os.path.exists(COST_LINK):
+        return
+    L = json.load(open(COST_LINK, encoding="utf-8"))["연결"]
+    ids = {x["id"] for x in json.load(open(COST_BASIS, encoding="utf-8"))["항목"]}
+    for r in L:
+        if r["기준"] not in ids:
+            ERR.append("cost-link: cost-basis에 없는 기준 " + r["기준"])
+    for it in merged:
+        out = []
+        for r in L:
+            if r["기준"] not in ids or law_key(it["법령"]) != law_key(r["법령"]):
+                continue
+            head = re.split(r"시행령|시행규칙|같은 법", it["조문"])[0]   # 법 본조 부분
+            for tok in r["조문"]:
+                if tok.startswith("="):   # '=제9조': 병합 항목의 조문이 정확히 같을 때만
+                    if it["조문"] != tok[1:]:
+                        continue
+                    tok = tok[1:]
+                text = it["조문"] if (tok.startswith("시행") or tok.startswith("같은")) else head
+                if _art_hit(tok, text):
+                    e = {"기준": r["기준"]}
+                    for k in ("적용", "비고"):
+                        if r.get(k): e[k] = r[k]
+                    if e["기준"] not in [o["기준"] for o in out]:
+                        out.append(e)
+                    break
+        if out:
+            it["비용산출근거"] = out
+
 
 STAGES = ["기획·타당성", "설계·인허가", "착공 전", "시공 중", "준공·유지관리"]
 # 요인에 '단계'가 없을 때: 인허가 이름(첫 번째)에 위에서부터 먼저 맞는 규칙. 어느 것도 아니면 설계·인허가(허가·행위제한·평가)
@@ -564,6 +623,7 @@ def main():
     files = sorted(glob.glob(os.path.join(FAC, "*.json")))
     raw, merged = merge(files)
     merged, REFINE_LOG = apply_refine(merged)
+    apply_cost_links(merged)
     path = os.path.join(FAC, "영향평가.json")   # 이 파일의 요인은 모두 영향평가 구역
     assess_ids = {x["id"] for x in json.load(open(path, encoding="utf-8"))["항목"]} if os.path.exists(path) else set()
     for it in merged:

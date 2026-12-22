@@ -3,7 +3,7 @@
 사용: python -X utf8 -I tests/screening/run_s10.py [s11] [--strict]   (s11: 토목 사례 cases/s11)
 - 빠짐: 요구 법령의 '항목' 중 '인허가' 이름에 낱말이 하나라도 있어야 함(설명·확인사항 문구는 세지 않음).
 - 과다: '해당이면_과다' 항목이 등급 '해당'으로 나오면 목록에 적음(빠짐 아님).
-- 형식(PLAN S10): 한 묶음(1~4번, 3번은 입력별 접힌 묶음) 안에서 법령 소제목 하나 + 4칸 표(해야 할 것|조문|해당 행위·규모|확인할 것).
+- 형식(PLAN S10): 한 묶음(1~4번, 3번은 입력별 접힌 묶음) 안에서 법령 소제목 하나 + 5칸 표(해야 할 것|조문|해당 행위·규모|확인할 것|비용산출근거, 마지막 칸은 빈 칸 가능).
 --strict: 빠짐 또는 형식 위반이 있으면 종료코드 1.
 """
 import json, re, subprocess, sys, tempfile
@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import ROOT, norm  # noqa: E402
 sys.stdout.reconfigure(encoding="utf-8")
 CASES = Path(__file__).resolve().parent / "cases" / ("s11" if "s11" in sys.argv else "s10")
-HEAD = ["해야 할 것", "조문", "해당 행위·규모", "확인할 것"]
+HEAD = ["해야 할 것", "조문", "해당 행위·규모", "확인할 것", "비용산출근거"]   # S15a: 마지막 칸 추가(빈 칸 허용)
 INTERNAL = re.compile(r"(공사|규모|입지|시행자|기본|파생)\.[가-힣]|미확인\s*:|(건축행위|공사\.행위|행위|시설|용도|시행자|구분)\s*[:=]")
 
 def screen(path, out):
@@ -56,9 +56,9 @@ def check_format(md):
             if pending > 1:
                 bad.append(f"소제목에 '시행 예정 판본' 반복: {law}")
             continue
-        if not tables or len(cells) != 4 or set(cells[0]) <= set("-: "):
+        if not tables or len(cells) != 5 or set(cells[0]) <= set("-: "):
             continue
-        name, jo, act, chk = cells
+        name, jo, act, chk, _cost = cells
         where = f"[{(law or '?')[:20]}] {name[:30]}"
         if name:
             if name in names:
@@ -77,7 +77,7 @@ def check_format(md):
         if len([p for p in parts if not p.startswith("예외")]) > 2:
             bad.append(f"확인할 것 3개 이상: {where}")
     if not tables:
-        bad.append("'해야 할 것' 4칸 표가 없음(새 형식 미적용)")
+        bad.append("'해야 할 것' 5칸 표가 없음(새 형식 미적용)")
     return bad
 
 def main():

@@ -17,6 +17,7 @@ run python -X utf8 -I tests/screening/run_s12.py --strict
 run python -X utf8 -I tests/screening/check_links.py
 run python -X utf8 -I tests/screening/check_current.py
 run python -X utf8 -I tests/screening/run_s14.py
+run python -X utf8 -I tests/screening/run_s15a.py
 run python -X utf8 -I tests/properties/boundary.py
 run python -X utf8 -I tests/properties/screening_unknown.py
 run python -X utf8 -I tests/properties/engine_unknown.py

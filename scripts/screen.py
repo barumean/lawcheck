@@ -1107,6 +1107,13 @@ def screen(raw, merged=None, form=None):
         if not (set(it.get("공사구분") or ["토목", "건축"]) & scope):
             continue
         g, why, unk, ver, cond = eval_item(I, it)
+        if it.get("연동판정") and g != "없음":   # S15a-2: 다른 판정 대상(예: 환경영향평가 제22조)에 연동 — 그쪽이 규모 미달이면 같이 빠지고, 검토 필요면 같은 수준
+            lk = [(RANK[eval_item(I, y)[0]], eval_item(I, y)) for y in merged["항목"] if any(y["id"].startswith(pf) for pf in it["연동판정"])]
+            best = max(lk, key=lambda t: t[0], default=None)
+            if best and best[1][0] in ("없음", "미달"):
+                g, why, unk, ver = "미달", ["연동 대상 규모 미달: " + (best[1][1][0] if best[1][1] else "해당 없음")], [], []
+            elif best and best[1][0] == "검토 필요":
+                unk = sorted(set(unk) | set(best[1][2]))
         small = ""   # 파생 판정이 '아니오'인 것은 규모 미달 제외로 남긴다
         if g == "없음" and [str(v) for v in I.get("공사.유해위험방지계획서대상")] == ["아니오"] and any(
                 x["키"] == "공사.유해위험방지계획서대상" for c in it["조건"] for x in c.get("입력", [])):
@@ -1126,6 +1133,7 @@ def screen(raw, merged=None, form=None):
                "요건확인": [SPECIAL_VER[it["id"]] if it["id"] in SPECIAL_VER and v.startswith("기준: ") else v for v in ver],
                "영향평가": bool(it.get("영향평가"))}
         rec["단계"], rec["시기"], rec["시기확인"] = cond_timing(it, cond)
+        rec["비용산출근거"] = cost_basis_of(it)
         rec["평가단계"] = cond_assess(it, cond) if rec["영향평가"] else []
         rec["조문링크"] = [{"표시": a, "법령": b, "조": c, "url": d} for a, b, c, d in jo_refs(it["법령"], it["조문"])]
         if g == "미달":
@@ -1181,6 +1189,21 @@ def screen(raw, merged=None, form=None):
             r.pop("묶음키", None)
         else:
             r["묶음키"] = r["확인키"][0]
+
+    # 무인도서 여부를 모르면(미입력·모름) 무인도서법 4건을 한 줄로 묶어 보인다. '예'일 때만 4건을 펼친다(S15a-2)
+    isl = [(it, r) for it, r in recs if it["법령"] == ISLAND_LAW and r["구분"] == "입력확인" and r["확인키"] == ["입지.무인도서"]]
+    if len(isl) > 1:
+        it0, r0 = isl[0]
+        r0["인허가"] = [ISLAND_LINE]
+        r0["종류"] = ["기타"]
+        r0["조문"] = "제10조~제18조"
+        r0["조문링크"] = [l for _, r in isl for l in r["조문링크"]]
+        r0["확인사항"] = ["무인도서이면 관리유형(절대보전·준보전·이용가능·개발가능)에 따라 행위 제한·허가·개발사업계획 승인 대상이 달라짐"]
+        r0["시기"], r0["단계"], r0["시기확인"] = "부지 확정·사업계획 수립 전", "기획·타당성", False
+        r0["해당행위"] = "무인도서에서 시행하는 경우"
+        r0["요건확인"], r0["제외·예외"], r0["의제"] = [], [], []
+        drop = {id(r) for _, r in isl[1:]}
+        recs = [(it, r) for it, r in recs if id(r) not in drop]
 
     drivers = driver_candidates(I)
     sel = raw.get("선택추진법령") or (raw.get("답") or {}).get("선택추진법령") or ""
@@ -1322,6 +1345,37 @@ def deemed_lines(r):
     return out
 
 
+ISLAND_LAW = "무인도서의 보전 및 관리에 관한 법률"
+ISLAND_LINE = "무인도서에서 시행하면: 관리유형 확인·행위제한·허가·개발사업계획 승인(무인도서법 제10~18조)"
+COST_FILE = ROOT / "curated" / "screening" / "cost-basis.json"
+_COST = None
+
+
+def cost_basis_of(it):
+    """항목에 연결된 비용산출근거 → [{기준, 이름, 적용, 링크}] (cost-basis.json의 표시명·행정규칙 링크). 연결이 없으면 []"""
+    global _COST
+    if _COST is None:
+        try:
+            _COST = {x["id"]: x for x in json.load(open(COST_FILE, encoding="utf-8"))["항목"]}
+        except (OSError, ValueError):
+            _COST = {}
+    out = []
+    for c in it.get("비용산출근거") or []:
+        b = _COST.get(c["기준"])
+        if b:
+            out.append({"기준": c["기준"], "이름": b.get("표시명") or b["명칭"], "칸": b.get("칸표시") or b["명칭"], "적용": c.get("적용", ""),
+                        "링크": (b.get("행정규칙") or {}).get("링크", ""), "확인필요": str(b.get("현행확인", "")).startswith("확인 필요")})
+    return out
+
+
+def cost_text(c):
+    """'비용산출근거' 칸의 한 줄: 이름(번호·시행일) — 적용"""
+    return c["칸"] + (" ※" if c.get("확인필요") else "")
+
+
+COST_NOTE = "※ 표준품셈(산업통상부 소관) 계열은 고시 번호 확인 필요"
+
+
 def timing_text(r):
     """'시기' 줄: 법정 시기 + (시기 확인 필요)"""
     t = r.get("시기") or ""
@@ -1355,14 +1409,14 @@ def law_rows(rs):
         L["중점"] |= bool(r.get("중점"))
         if r.get("시행예정"):
             L["시행예정"] += [x for x in r["시행예정"][r["시행예정"].index("(") + 1:-1].split(", ") if x not in L["시행예정"]]
-        row = L["행"].setdefault(names, {"해야": list(names), "중점": False, "조문": [], "행위": [], "확인": [], "예외": [], "의제": [], "시기": []})
+        row = L["행"].setdefault(names, {"해야": list(names), "중점": False, "조문": [], "행위": [], "확인": [], "예외": [], "의제": [], "시기": [], "비용": []})
         row["중점"] |= bool(r.get("중점"))
         row["확인필요"] = row.get("확인필요", True) and r.get("구분") == "꼭확인"
         ver = [v for v in r["요건확인"] if v != "규모 기준 원문 확인"]
         refs = [(x["표시"], x["법령"], x["조"], x["url"]) for x in r["조문링크"]] or [(art_head(r["조문"]), r["법령"], "", "")]
         for key, vals in (("조문", refs), ("행위", r["해당행위"].split(", ") if "(기준" not in r["해당행위"] and " — " not in r["해당행위"] else [r["해당행위"]]),
                           ("확인", [check_text(v) for v in ver + r["확인사항"]]), ("예외", r["제외·예외"]),
-                          ("의제", deemed_lines(r)), ("시기", [timing_text(r)])):
+                          ("의제", deemed_lines(r)), ("시기", [timing_text(r)]), ("비용", [cost_text(c) for c in r.get("비용산출근거", [])])):
             row[key] += [v for v in dict.fromkeys(vals) if v and v not in row[key]]
     out = []
     for name, L in sorted(laws.items(), key=lambda t: (not t[1]["중점"], t[0])):
@@ -1372,7 +1426,7 @@ def law_rows(rs):
 
 
 def cells(row):
-    """4칸: 해야 할 것 / 조문 / 해당 행위·규모 / 확인할 것 — 각 칸은 줄 목록"""
+    """5칸: 해야 할 것 / 조문 / 해당 행위·규모 / 확인할 것 / 비용산출근거(빈 칸 가능) — 각 칸은 줄 목록"""
     do = [("[확인 필요] " if row.get("확인필요") else "") + ("[중점] " if row["중점"] else "") + n for n in row["해야"]]
     do += [cut("시기: " + x, 100) for x in row["시기"][:2]] + [x if x.startswith("＊") else f"({x})" for x in row["의제"][:2]]
     art = row["조문"][:6] + ([(f"외 {len(row['조문']) - 6}개 조항", "", "", "")] if len(row["조문"]) > 6 else [])
@@ -1380,10 +1434,10 @@ def cells(row):
     if row["예외"]:
         arts = list(dict.fromkeys(re.findall(r"제\d+조(?:의\d+)?(?:제\d+항)?", " ".join(row["예외"]))))
         chk.append("예외: " + (", ".join(arts[:3]) if arts else "있음, 원문 확인"))
-    return do, art, [cut("; ".join(row["행위"]), 160)], chk or ["-"]
+    return do, art, [cut("; ".join(row["행위"]), 160)], chk or ["-"], [cut(x, 120) for x in row["비용"][:2]]
 
 
-COLS = ("해야 할 것", "조문", "해당 행위·규모", "확인할 것")
+COLS = ("해야 할 것", "조문", "해당 행위·규모", "확인할 것", "비용산출근거")   # 마지막 칸은 비어 있을 수 있다
 
 
 STAGES = ["기획·타당성", "설계·인허가", "착공 전", "시공 중", "준공·유지관리"]
@@ -1409,7 +1463,7 @@ def law_table(rs, level=3):
     """법령마다 소제목 + 표"""
     o = []
     for head, rows in law_rows(rs):
-        o += [f"{'#' * level} {head}", "", "| " + " | ".join(COLS) + " |", "|---|---|---|---|"]
+        o += [f"{'#' * level} {head}", "", "| " + " | ".join(COLS) + " |", "|---|---|---|---|---|"]
         o += ["| " + " | ".join("<br>".join(md_ref(x) if isinstance(x, tuple) else esc(x) for x in c) for c in cells(row)) + " |" for row in rows]
         o.append("")
     return o
@@ -1637,6 +1691,10 @@ def section_md(r, no, name, rs):
     return o
 
 
+def cost_note_needed(r):
+    return any(c.get("확인필요") for x in r["항목"] for c in x.get("비용산출근거", []))
+
+
 def render_md(r):
     S = r["요약"]
     meta, est, warn, notes = head_lines(r)
@@ -1648,6 +1706,8 @@ def render_md(r):
     o += ["| 구분 | 법령 | 항목 | 내용 |", "|---|---|---|---|"]
     o += [f"| {a} | {b} | {c} | {d} |" for a, b, c, d in summary_rows(r)]
     o += ["", f"펼쳐 보이는 구역 {S['첫화면_법령']}개 법령. 규모 미달 제외 {S['규모미달_제외_항목']}건.", ""]
+    if cost_note_needed(r):
+        o += [COST_NOTE, ""]
     for m, major, subs in outline(r):
         o += [f"# {m}. {major}", ""]
         for no, name, rs in subs:
@@ -1740,6 +1800,8 @@ def render_html(r, standalone=False):
     o.append("<table><thead><tr><th>구분</th><th>법령</th><th>항목</th><th>내용</th></tr></thead><tbody>%s</tbody></table>" % "".join(
         "<tr><td>%s</td><td class=n>%d</td><td class=n>%d</td><td>%s</td></tr>" % (_h(a), b, c, _h(d)) for a, b, c, d in summary_rows(r)))
     o.append('<p class="small">펼쳐 보이는 구역 %d개 법령. 규모 미달 제외 %d건.</p>' % (S["첫화면_법령"], S["규모미달_제외_항목"]))
+    if cost_note_needed(r):
+        o.append('<p class="small">%s</p>' % _h(COST_NOTE))
     for m, major, subs in outline(r):
         o.append("<details class=major open><summary>%d. %s</summary>%s</details>" % (
             m, _h(major), "".join(section_html(r, no, name, rs) for no, name, rs in subs)))

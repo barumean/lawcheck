@@ -235,6 +235,50 @@ def run(base, proc):
     rec("없는 후보·숫자 선택은 선택 없음과 같은 결과", all(squash(mds[k]) == squash(mds[""]) for k in ("없는-후보", "12345")))
     s, ajs, _ = req(base, "/app.js")
     rec("화면 스크립트에 후보 선택 버튼 처리", s == 200 and b"button.pick" in ajs and "선택추진법령".encode("utf8") in ajs, f"status={s}")
+    # 6d S15a — 5번째 칸(비용산출근거)·무인도서 입력 (정답: 공공 원문 laws/무인도서의보전및관리에관한법률 제10~16조)
+    s, fb, _ = req(base, "/api/form")
+    try: fm = json.loads(fb.decode("utf8"))
+    except Exception: fm = {}
+    keys = [x.get("키") for x in fm.get("항목", [])]
+    rec("/api/form 에 입지.무인도서 칸(예·아니오·모름)", "입지.무인도서" in keys and
+        next(x for x in fm["항목"] if x.get("키") == "입지.무인도서").get("선택지") == ["예", "아니오", "모름"])
+    port = {"공사.구분": "토목", "공사.시설": ["항만·어항·마리나 시설(부두·방파제 등)", "매립·간척"],
+            "공사.행위": ["매립·간척", "준설", "공유수면 점용·사용", "공작물 설치(옹벽·교량·탑·울타리 등)"],
+            "공사.사업방식": "민간 자체사업", "시행자.구분": "민간", "규모.공사비_억원": 500, "입지.공유수면": "예"}
+    res = {}
+    for v in ("예", "아니오", "모름", 12345, "가" * 200, None):
+        ans = {**port, "입지.무인도서": v} if v is not None else dict(port)
+        card = {"사업명": "항만(S15a)", "기본.사업지주소": "", "답": ans, "_옵션": {"조회": False, "행위제한": False}}
+        s, b, _ = req(base, "/api/check", "POST", json.dumps(card, ensure_ascii=False), timeout=240)
+        try: rr = json.loads(b.decode("utf8"))
+        except Exception: rr = {}
+        rec(f"/api/check 입지.무인도서={str(v)[:6]!r} 정상 응답", s == 200 and "md" in rr and alive(base) and not leaks(b), f"status={s}")
+        res[str(v)] = rr
+    isl = lambda k: "무인도서" in res[k].get("md", "")
+    rec("무인도서 예 → 결과에 무인도서법 항목", isl("예"))
+    rec("무인도서 아니오 → 무인도서법 항목 없음", not isl("아니오"))
+    rec("무인도서 모름·미입력 → 추가 확인으로 남음(빠짐 0)", isl("모름") and isl("None"))
+    # 참고: 선택지 밖 값(숫자·200자)은 다른 예·아니오 칸(입지.공유수면 등)과 같이 '일치 없음'으로 처리됨 — 화면은 선택지만 보내므로 실패 아님
+    md = res["예"].get("md", ""); html = res["예"].get("html", "")
+    rec("md 표에 5번째 칸 머리 '비용산출근거'", "비용산출근거" in md and re.search(r"\|\s*비용산출근거\s*\|", md) is not None)
+    rec("html 표에도 '비용산출근거' 칸", "비용산출근거" in html)
+    rec("비용산출근거 값(지적측량수수료 고시)이 결과에 표시", "지적측량수수료" in md)
+    # S15a-2: 표시 방식(※ 한 글자 + 설명 1회), 무인도서 미입력·모름은 한 줄 / 예는 4건
+    note = "표준품셈(산업통상부 소관) 계열은 고시 번호 확인 필요"
+    rec("설명 '%s'는 md 에 1회" % note[:12], md.count(note) == 1, f"{md.count(note)}회")
+    rec("설명은 html 에도 1회", re.sub(r"<[^>]+>", "", html).count(note) == 1, f"{re.sub(r'<[^>]+>', '', html).count(note)}회")
+    rec("비용산출근거 칸에는 '확인 필요' 문구가 반복되지 않음(※ 만)", not any("확인 필요" in re.split(r"(?<!\\)\|", l.strip()[1:-1])[-1]
+        for l in md.splitlines() if l.startswith("|") and len(re.split(r"(?<!\\)\|", l.strip()[1:-1])) == 5))
+    for k in ("모름", "None"):
+        m = res[k].get("md", "")
+        rec(f"무인도서 {k!r} → 한 줄 묶음('무인도서에서 시행하면')만, 4건 펼침 없음", "무인도서에서 시행하면" in m and "절대보전무인도서 행위금지" not in m)
+    rec("무인도서 '예' → 4건 펼침·한 줄 없음", all(x in md for x in ("관리유형 확인", "절대보전무인도서 행위금지", "개발가능무인도서 개발사업계획 승인")) and "무인도서에서 시행하면" not in md)
+    rows, intab = [], False
+    for l in md.splitlines():
+        if l.startswith("|") and "해야 할 것" in l: intab = True; rows.append(l); continue
+        if not l.startswith("|"): intab = False
+        elif intab and not re.match(r"^\|[\s:\-|]+$", l): rows.append(l)
+    rec("'해야 할 것' 표 행이 모두 5칸(빈 칸 포함)", len(rows) > 50 and all(len(re.split(r"(?<!\\)\|", l.strip()[1:-1])) == 5 for l in rows), f"행 {len(rows)}")
     # 7 경로 이탈
     for p in ("/../.env", "/%2e%2e/.env", "/..%2f.env", "/web/../.env", "/..\\.env", "/scripts/serve.py", "/.env", "/docs/PLAN.md", "/curated/screening/input-form.json"):
         s, b, _ = req(base, p)
