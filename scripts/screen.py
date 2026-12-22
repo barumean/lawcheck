@@ -1272,6 +1272,7 @@ def screen(raw, merged=None, form=None):
         "양식에_없는_키": I.unknown_form_keys,
         "추정": estimate_lines(raw, I),
     }
+    result["절차도"], result["절차도_안내"] = build_procedures(I, drivers, sel, items)
     result["대항목"] = [{"이름": major, "번호": m,
                       "소항목": [{"번호": no, "이름": name, "id": [x["id"] for x in rs]} for no, name, rs in subs]}
                      for m, major, subs in outline(result)]
@@ -1409,9 +1410,11 @@ def law_rows(rs):
         L["중점"] |= bool(r.get("중점"))
         if r.get("시행예정"):
             L["시행예정"] += [x for x in r["시행예정"][r["시행예정"].index("(") + 1:-1].split(", ") if x not in L["시행예정"]]
-        row = L["행"].setdefault(names, {"해야": list(names), "중점": False, "조문": [], "행위": [], "확인": [], "예외": [], "의제": [], "시기": [], "비용": []})
+        row = L["행"].setdefault(names, {"해야": list(names), "중점": False, "조문": [], "행위": [], "확인": [], "예외": [], "의제": [], "시기": [], "비용": [], "키": set(), "절차": []})
         row["중점"] |= bool(r.get("중점"))
         row["확인필요"] = row.get("확인필요", True) and r.get("구분") == "꼭확인"
+        row["키"] |= {(norm_law(x["법령"]), x["조"], jo_hang(x.get("표시", "")) or "") for x in r["조문링크"] if x.get("조")}
+        row["절차"] += [t for t in r.get("절차단계", []) if t not in row["절차"]]
         ver = [v for v in r["요건확인"] if v != "규모 기준 원문 확인"]
         refs = [(x["표시"], x["법령"], x["조"], x["url"]) for x in r["조문링크"]] or [(art_head(r["조문"]), r["법령"], "", "")]
         for key, vals in (("조문", refs), ("행위", r["해당행위"].split(", ") if "(기준" not in r["해당행위"] and " — " not in r["해당행위"] else [r["해당행위"]]),
@@ -1612,6 +1615,262 @@ def render_lookup_detail(A):
     return o
 
 
+# ---------- 법정 절차도(S15b): 선택한(또는 1순위 제안) 추진법령 후보 → 절차 파일 ----------
+PROC_DIR = ROOT / "curated" / "screening" / "procedures"
+JO_RE = re.compile(r"제\d+조(?:의\d+)?")
+
+
+@lru_cache(maxsize=1)
+def load_procedures():
+    """절차 파일 전체(idea 산출). 읽을 수 없거나 단계가 없는 파일은 건너뛴다."""
+    out = []
+    for p in sorted(PROC_DIR.glob("*.json")):
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(d, dict) and isinstance(d.get("단계목록"), list) and d["단계목록"]:
+            out.append(d)
+    return out
+
+
+def proc_candidates(p):
+    """절차 파일이 연결된 추진법령 후보 id(배열. 문자열·추진법령_후보_추가도 받아 준다)"""
+    ids = []
+    for v in (p.get("추진법령_후보"), p.get("추진법령_후보_추가")):
+        ids += [x for x in (v if isinstance(v, list) else [v]) if isinstance(x, str)]
+    return ids
+
+
+def cond_applies(cond, I):
+    """적용조건 {사업방식:[…]} — 없으면 전체. 사업방식을 모르면 남긴다(빠짐 방지)"""
+    biz = cond.get("사업방식") if isinstance(cond, dict) else None
+    if not biz or I.is_unknown("공사.사업방식"):
+        return True
+    return bool(set(I.get("공사.사업방식")) & set(biz))
+
+
+def proc_key(law, jo):
+    m = JO_RE.search(str(jo))
+    return (norm_law(law), m.group()) if m else None
+
+
+def proc_ref(law, jo):
+    """근거 {법령, 조문} → {"표시","법령","조","url"} (조문 원문이 없는 법령은 url 빈 문자열)"""
+    m = JO_RE.search(str(jo))
+    a = article(law, m.group()) if m else None
+    return {"표시": f"{law} {jo}".strip(), "법령": law, "조": m.group() if m else "", "조문": str(jo), "url": a["url"] if a else ""}
+
+
+def proc_refs(v):
+    """기한 근거(구조 {법령,조문} 또는 그 목록, 옛 문자열) → (링크 목록, 글자 근거)"""
+    items = v if isinstance(v, list) else [v] if v else []
+    refs = [proc_ref(x["법령"], x["조문"]) for x in items if isinstance(x, dict) and x.get("법령") and x.get("조문")]
+    return refs, "; ".join(x for x in items if isinstance(x, str))
+
+
+HANG_RE = re.compile(r"제\d+조(?:의\d+)?제(\d+)항")
+
+
+def jo_hang(text):
+    m = HANG_RE.search(str(text))
+    return m.group(1) if m else None
+
+
+def proc_match(keymap, law, jo):
+    """단계 근거(법령, 조문)에 맞는 결과 항목 [(항목, 키)]. 같은 제N조에서 단계와 항목 양쪽에 항이 적혀 있으면 항까지 같을 때만 연결"""
+    k = proc_key(law, jo)
+    h = jo_hang(jo)
+    return [(it, key) for hh, it, key in keymap.get(k, []) if not h or not hh or h == hh] if k else []
+
+
+def proc_driver_generic(d):
+    """시설 목록이 넓은 범용 후보(도시·군계획시설, 개발행위 등): 시설별 전용 후보가 있으면 제안 기준에서 뒤로 미룬다"""
+    return len(driver_defs().get(d["id"], {}).get("시설", [])) >= 8
+
+
+def procedures_for(cid, I):
+    return [p for p in load_procedures() if cid in proc_candidates(p) and cond_applies(p.get("적용조건"), I)]
+
+
+OWN_LAW_FACILITIES = {"항만·어항·마리나 시설(부두·방파제 등)", "공항·비행장", "산업단지·공장·물류단지", "하천공사(제방·호안 등)", "상수도·하수도",
+                      "폐기물·분뇨·가축분뇨 처리시설", "관광·체육·휴양시설", "묘지·산림시설(산지에서 하는 사업)"}   # 시설 자체의 근거법·전용 후보가 있는 시설
+
+
+def proposal_driver(I, drivers):
+    """제안 기준 후보: 순위 순으로 '적용조건에 맞는 절차가 있는' 가장 높은 후보.
+    시설 적합성: 사업 시설이 자체 근거법이 있는 시설(항만·산업단지 등)이면 범용 후보(시설 목록이 넓은 도시·군계획시설·개발행위)는 제외"""
+    own = bool(set(I.get("공사.시설")) & OWN_LAW_FACILITIES)
+    for d in drivers:
+        if own and proc_driver_generic(d):
+            continue
+        if procedures_for(d["id"], I):
+            return d["id"], "제안"
+    return None, "제안"
+
+
+def anchor_id(key):
+    import hashlib
+    return "jo-" + hashlib.md5("|".join(key).encode("utf-8")).hexdigest()[:8]
+
+
+def build_procedures(I, drivers, sel, items):
+    """결과의 '절차도' 목록. 선택한 후보가 없으면 1순위 제안 후보 기준. 절차가 없으면 빈 목록(섹션 숨김).
+    단계 근거 조문이 결과 항목과 같은 (법령, 제N조)이면 '연결'(항목 수·앵커)을 달고, 그 항목에도 '절차단계'를 단다."""
+    notice, rank = "", 1
+    if sel:
+        cid, basis = sel, "선택"
+    elif drivers:
+        cid, basis = proposal_driver(I, drivers)
+        rank = next((d["순위"] for d in drivers if d["id"] == cid), 1) if cid else 1
+        if cid != drivers[0]["id"]:
+            notice = f"{drivers[0]['인허가']}(1순위 제안)의 절차도는 아직 없음"
+        if not cid:
+            return [], notice
+    else:
+        return [], ""
+    dname = next((d["인허가"] for d in drivers if d["id"] == cid), "")
+    keymap = defaultdict(list)   # (법령, 제N조) → [(항|None, 항목, 키)]
+    for it in items:
+        for x in it.get("조문링크", []):
+            if x.get("조"):
+                keymap[(norm_law(x["법령"]), x["조"])].append((jo_hang(x.get("표시", "")), it, (norm_law(x["법령"]), x["조"], jo_hang(x.get("표시", "")) or "")))
+    out = []
+    for p in procedures_for(cid, I):
+        names = p.get("주체") if isinstance(p.get("주체"), dict) else {}
+        who = lambda k: names.get(k, k) if isinstance(k, str) else ""
+        steps = []
+        for st in p["단계목록"]:
+            if not cond_applies(st.get("적용조건"), I):
+                continue
+            refs = [proc_ref(g["법령"], g["조문"]) for g in (st.get("근거") or []) if isinstance(g, dict) and g.get("법령") and g.get("조문")]
+            links, seen = [], set()
+            for r in refs:
+                k = proc_key(r["법령"], r["조문"])
+                hits = proc_match(keymap, r["법령"], r["조문"])
+                if k and hits and (k, r["조문"]) not in seen:
+                    seen.add((k, r["조문"]))
+                    links.append({"법령": r["법령"], "조": r["조"], "조문": r["조문"], "건수": len({it["id"] for it, _ in hits}), "앵커": anchor_id(hits[0][1])})
+            deadlines = []
+            for d in st.get("기한") or []:
+                if isinstance(d, dict):
+                    rr, tx = proc_refs(d.get("근거"))
+                    deadlines.append({"값": d.get("값", ""), "기산": d.get("기산", ""), "근거": rr, "근거_글": tx})
+            subj = [{"from": who(z.get("from")), "to": who(z.get("to")) if z.get("to") not in (None, "-", "") else "", "조건": z.get("조건", "")}
+                    for z in st.get("주체") or [] if isinstance(z, dict)]
+            steps.append({"순": st.get("순"), "단계명": st.get("단계명", ""), "단계": st.get("단계", ""), "근거": refs, "주체": subj, "기한": deadlines,
+                          "포함내용": list(st.get("포함내용") or []), "구비서류": list(st.get("구비서류") or []),
+                          "조건": st.get("조건", ""), "비고": st.get("비고", ""), "확인필요": bool(st.get("확인필요")), "연결": links})
+        if steps:
+            out.append({"명칭": p.get("명칭", ""), "기준": basis, "기준_추진법령": dname, "기준_순위": rank, "단계": steps, "연계": list(p.get("연계") or [])})
+    for pi, pr in enumerate(out):
+        for s in pr["단계"]:
+            s["앵커"] = f"proc{pi}-s{s['순']}"
+            for lk in s["연결"]:
+                for it, _ in proc_match(keymap, lk["법령"], lk["조문"]):
+                    tag = {"절차": pr["명칭"], "순": s["순"], "앵커": s["앵커"]}
+                    if tag not in it.setdefault("절차단계", []):
+                        it["절차단계"].append(tag)
+    return out, notice
+
+
+def proc_subject_text(subj):
+    return [z["from"] + (f" → {z['to']}" if z["to"] else "") + (f"({z['조건']})" if z["조건"] else "") for z in subj]
+
+
+def proc_deadline_text(d):
+    inner = ", ".join(x for x in [d["기산"]] + [y["표시"] for y in d["근거"]] + ([d["근거_글"]] if d["근거_글"] else []) if x)
+    return d["값"] + (f"({inner})" if inner else "")
+
+
+def proc_title(pr):
+    t = f"법정 절차도 — {pr['명칭']}"
+    if pr["기준"] == "제안":
+        t += " (제안 기준" + (f": {pr['기준_추진법령']}, 후보 {pr['기준_순위']}순위" if pr["기준_순위"] != 1 else "") + ")"
+    return t
+
+
+def proc_summary(pr):
+    """접힌 제목 줄: 단계 수 + 주요 기한(숫자가 든 기한 앞 3개)"""
+    dl = [d["값"] for s in pr["단계"] for d in s["기한"] if re.search(r"\d", d["값"])]
+    short = [cut(re.sub(r"\s+", " ", v), 22) for v in dl[:3]]
+    return f"{len(pr['단계'])}단계" + (" · 주요 기한: " + " / ".join(short) if short else "")
+
+
+PROC_CELL_MAX = 100   # md 표 셀 길이 한도. 넘으면 표 아래 단계별 목록으로 뺀다
+
+
+def proc_md(r):
+    o = []
+    if r.get("절차도_안내"):
+        o += [f"절차도 안내: {r['절차도_안내']}.", ""]
+    for pr in r.get("절차도", []):
+        o += [f"## {proc_title(pr)}", "", proc_summary(pr), ""]
+        if pr["기준"] == "제안":
+            o += [f"추진법령을 아직 고르지 않아 제안 후보({pr['기준_추진법령']}) 기준으로 표시. 후보를 고르면 해당 절차로 바뀜.", ""]
+        o += ["| 순 | 단계 | 단계명 | 주체 | 기한 | 근거 | 포함내용·구비서류 |", "|---|---|---|---|---|---|---|"]
+        longs = []
+        for s in pr["단계"]:
+            body = [*s["포함내용"], *(["구비서류: " + ", ".join(s["구비서류"])] if s["구비서류"] else []),
+                    *([f"조건: {s['조건']}"] if s["조건"] else []), *([f"비고: {s['비고']}"] if s["비고"] else [])]
+            joined = "; ".join(body)
+            if len(joined) > PROC_CELL_MAX:
+                longs.append((s, body))
+                joined = f"{len(body)}개 항목 — 표 아래 '순 {s['순']}' 목록 참조"
+            o.append("| " + " | ".join([
+                str(s["순"]), esc(s["단계"]), esc(s["단계명"] + (" (확인 필요)" if s["확인필요"] else "")),
+                esc("; ".join(proc_subject_text(s["주체"])) or "-"), esc("; ".join(proc_deadline_text(d) for d in s["기한"]) or "-"),
+                "<br>".join(md_ref((x["표시"], x["법령"], x["조"], x["url"])) for x in s["근거"]) or "-",
+                esc(joined or "-")]) + " |")
+        o.append("")
+        for s, body in longs:
+            o += [f"**순 {s['순']}. {s['단계명']} — 포함내용·구비서류·조건**", ""]
+            for b in s["포함내용"]:
+                o.append(f"- {b}")
+            if s["구비서류"]:
+                o += ["- 구비서류:"] + [f"  - {x}" for x in s["구비서류"]]
+            o += [f"- 조건: {s['조건']}"] * bool(s["조건"]) + [f"- 비고: {s['비고']}"] * bool(s["비고"]) + [""]
+        if pr["연계"]:
+            o += ["연계·참고", ""] + [f"- {esc(x)}" for x in pr["연계"]] + [""]
+    return o
+
+
+def proc_html(r):
+    o = []
+    if r.get("절차도_안내"):
+        o.append("<p class=small>절차도 안내: %s.</p>" % _h(r["절차도_안내"]))
+    for pr in r.get("절차도", []):
+        o.append("<section class=proc><details class=procd><summary><b>%s</b> <span class=small>— %s</span></summary>" % (_h(proc_title(pr)), _h(proc_summary(pr))))
+        if pr["기준"] == "제안":
+            o.append("<p class=small>추진법령을 아직 고르지 않아 제안 후보(%s) 기준으로 표시. 후보를 고르면 해당 절차로 바뀜.</p>" % _h(pr["기준_추진법령"]))
+        o.append("<div class=flow>")
+        for n, s in enumerate(pr["단계"]):
+            left = "<br>".join(html_ref((x["표시"], x["법령"], x["조"], x["url"])) for x in s["근거"]) or "-"
+            left += "".join('<br><a class="jump pj" href="#%s">인허가 결과 %d건 ↓</a>' % (lk["앵커"], lk["건수"]) for lk in s["연결"][:2])
+            mid = "<b>%s. %s</b>%s<br><span class=badge>%s</span>" % (_h(s["순"]), _h(s["단계명"]), " <span class=need>확인 필요</span>" if s["확인필요"] else "", _h(s["단계"]))
+            mid += "".join("<div class=small>%s</div>" % _h(t) for t in proc_subject_text(s["주체"]))
+            rt = []
+            for d in s["기한"]:
+                parts = ([_h(d["기산"])] if d["기산"] else []) + [html_ref((x["표시"], x["법령"], x["조"], x["url"])) for x in d["근거"]] + ([_h(d["근거_글"])] if d["근거_글"] else [])
+                rt.append("<div><b>기한</b> %s%s</div>" % (_h(d["값"]), " <span class=small>(%s)</span>" % ", ".join(parts) if parts else ""))
+            if s["포함내용"]:
+                rt.append("<ul>%s</ul>" % "".join("<li>%s</li>" % _h(x) for x in s["포함내용"]))
+            if s["구비서류"]:
+                rt.append("<details><summary>구비서류 %d종</summary><ul>%s</ul></details>" % (len(s["구비서류"]), "".join("<li>%s</li>" % _h(x) for x in s["구비서류"])))
+            if s["조건"]:
+                rt.append("<div class=small><b>조건</b> %s</div>" % _h(s["조건"]))
+            if s["비고"]:
+                rt.append("<div class=small><b>비고</b> %s</div>" % _h(s["비고"]))
+            o.append('<div class=step id="%s"><div class=pl>%s</div><div class=pm>%s</div><div class=pr>%s</div></div>' % (_h(s["앵커"]), left, mid, "".join(rt)))
+            if n < len(pr["단계"]) - 1:
+                o.append("<div class=arrow>↓</div>")
+        o.append("</div>")
+        if pr["연계"]:
+            o.append("<p class=small><b>연계·참고</b></p><ul class=small>%s</ul>" % "".join("<li>%s</li>" % _h(x) for x in pr["연계"]))
+        o.append("</details></section>")
+    return "".join(o)
+
+
 def driver_line(d):
     """후보 한 줄: '1위 · 확인됨 · 의제 가능 확정 37건, 확인 필요 8건'"""
     return f"{d['순위']}위{'(동률)' if d['동률'] else ''} · {d['상태']} · 의제 가능 {d['확정수']}건" + (f" + 확인 필요 {d['미확정수']}건" if d["미확정수"] else "")
@@ -1642,7 +1901,7 @@ def driver_md(r, head):
             o += [f"  - {t['법령']} " + "·".join(link_ref(x, md_ref) for x in t["조문"]) for t in d["의제대상"]]
             o += ["", "  </details>"]
     o.append("")
-    return o
+    return o + proc_md(r)
 
 
 def driver_html(r, head):
@@ -1658,7 +1917,7 @@ def driver_html(r, head):
                 "".join("<li>%s %s</li>" % (_h(t["법령"]), " · ".join(link_ref(x, html_ref) for x in t["조문"])) for t in d["의제대상"])))
         o.append("</li>")
     o.append("</ul>")
-    return "".join(o)
+    return "".join(o) + proc_html(r)
 
 
 def section_md(r, no, name, rs):
@@ -1740,6 +1999,16 @@ HTML_CSS = """
 .lc-result button.pick[data-selected]{background:#2b6cb0;color:#fff}
 .lc-result details.major{border:0;padding:0;background:none;margin:1.2em 0}
 .lc-result details.major>summary{font-size:1.25em;padding:.3em .6em;background:#e2e8f0;border-radius:6px}
+.lc-result .flow{margin:.6em 0}
+.lc-result .step{display:grid;grid-template-columns:24% 26% 1fr;gap:.6em;border:1px solid #cbd5e1;border-radius:6px;padding:.5em .7em;background:#fff}
+.lc-result .step ul{margin:.2em 0;padding-left:1.2em}
+.lc-result .arrow{text-align:center;color:#64748b;line-height:1.2}
+.lc-result .badge{display:inline-block;font-size:.8em;background:#e2e8f0;border-radius:4px;padding:0 .4em}
+.lc-result .need{font-size:.8em;color:#b45309;border:1px solid #b45309;border-radius:4px;padding:0 .3em}
+.lc-result .tag{font-size:.6em;color:#475569;border:1px solid #94a3b8;border-radius:4px;padding:0 .4em;vertical-align:middle}
+.lc-result .rp{font-size:.85em}
+.lc-result tr.hit td{background:#fef9c3}
+@media (max-width:700px){.lc-result .step{grid-template-columns:1fr}}
 @media print{.lc-result details{border:none}.lc-result details>summary{display:none}}
 """
 
@@ -1748,12 +2017,20 @@ def _h(x):
     return html_lib.escape(str(x), quote=True)
 
 
+ANCHORS_USED = set()   # 한 번 그리는 동안 이미 달린 앵커(같은 조문 키는 첫 행에만)
+
+
 def _html_law_table(rs):
     o = []
     for head, rows in law_rows(rs):
         o.append("<h3>%s</h3><table class=duty><thead><tr>%s</tr></thead><tbody>" % (_h(head), "".join("<th>%s</th>" % c for c in COLS)))
         for row in rows:
-            o.append("<tr>%s</tr>" % "".join("<td>%s</td>" % "<br>".join(html_ref(x) if isinstance(x, tuple) else _h(x) for x in c) for c in cells(row)))
+            tds = ["<td>%s</td>" % "<br>".join(html_ref(x) if isinstance(x, tuple) else _h(x) for x in c) for c in cells(row)]
+            ids = "".join('<span id="%s"></span>' % a for a in (anchor_id(k) for k in sorted(row.get("키", ())))
+                          if a not in ANCHORS_USED and not ANCHORS_USED.add(a))
+            back = "".join('<br><a class="jump rp" href="#%s">절차도 %s단계 ↑</a>' % (_h(t["앵커"]), _h(t["순"])) for t in row.get("절차", [])[:2])
+            tds[0] = tds[0].replace("<td>", "<td>" + ids, 1).replace("</td>", back + "</td>", 1)
+            o.append("<tr>%s</tr>" % "".join(tds))
         o.append("</tbody></table>")
     return "".join(o)
 
@@ -1790,6 +2067,7 @@ def section_html(r, no, name, rs):
 def render_html(r, standalone=False):
     """결과를 HTML로. 기본은 화면에 끼워 넣는 조각(<style> 포함), standalone=True면 저장·인쇄용 전체 문서."""
     S, A = r["요약"], r["자동조회"]
+    ANCHORS_USED.clear()
     meta, est, warn, notes = head_lines(r)
     o = ['<div class="lc-result"><style>%s</style>' % HTML_CSS, "<h1>인허가 검토 대상 — %s</h1>" % _h(r["사업명"] or r["주소"] or "(사업명 없음)"),
          '<p class="small">%s</p>' % _h(" · ".join(meta))]

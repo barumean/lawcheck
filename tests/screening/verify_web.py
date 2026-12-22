@@ -279,6 +279,77 @@ def run(base, proc):
         if not l.startswith("|"): intab = False
         elif intab and not re.match(r"^\|[\s:\-|]+$", l): rows.append(l)
     rec("'해야 할 것' 표 행이 모두 5칸(빈 칸 포함)", len(rows) > 50 and all(len(re.split(r"(?<!\\)\|", l.strip()[1:-1])) == 5 for l in rows), f"행 {len(rows)}")
+    # 6e S15b 절차도 — 정답: 항만법 제9조(비관리청 허가, 국가·지자체는 해당 없음)·도로법 제25조·제29조 원문, 화면 계약(project-s15b)
+    def chk(ans, pick=None, name="절차", loc=None, extra=None):
+        card = {"사업명": name, "기본.사업지주소": "", "답": ans, "_옵션": {"조회": False, "행위제한": False}}
+        if loc: card["입지"] = loc
+        if pick is not None: card["선택추진법령"] = pick
+        if extra: card.update(extra)
+        s, b, _ = req(base, "/api/check", "POST", json.dumps(card, ensure_ascii=False), timeout=240)
+        try: rr = json.loads(b.decode("utf8"))
+        except Exception: rr = {}
+        return s, b, rr
+    base_port = {"공사.구분": "토목", "공사.시설": ["항만·어항·마리나 시설(부두·방파제 등)", "매립·간척"], "공사.행위": ["매립·간척", "준설", "공유수면 점용·사용", "공작물 설치(옹벽·교량·탑·울타리 등)"],
+                 "시행자.구분": "민간", "규모.공사비_억원": 500, "입지.공유수면": "예", "입지.무인도서": "아니오"}
+    sec = lambda h: h[h.find("class=proc"):h.find("</section>", h.find("class=proc"))] if "class=proc" in h else ""
+    proc_priv = {**base_port, "공사.사업방식": "민간 자체사업"}
+    proc_gov = {**base_port, "공사.사업방식": "국가 재정사업", "시행자.구분": "공공(국가·지자체·공공기관)"}
+    s, b, rp = chk(proc_priv, "항만-실시계획", "항만 민간")
+    h, m = rp.get("html", ""), rp.get("md", "")
+    rec("절차도: 항만×민간, 항만-실시계획 선택 → 비관리청 절차 표시", s == 200 and "법정 절차도" in h and "비관리청 항만개발사업" in h and "법정 절차도 — 비관리청" in m)
+    S = sec(h)
+    rec("절차도 HTML: 3칸 흐름(class=flow·step·pl·pm·pr)·단계 사이 화살표", all(x in S for x in ("class=flow", "class=step", "class=pl", "class=pm", "class=pr", "class=arrow")))
+    nstep = S.count("class=step")
+    rec("절차도 단계 수(비관리청 16단계)", nstep == 16, f"{nstep}")
+    jo = re.findall(r'<a class="jo" href="[^"]+" data-law="([^"]*)" data-jo="(제\d+조[^"]*)"', S)
+    rec("절차도 왼쪽 칸 조문 링크가 조문 팝업(a.jo, data-law·data-jo)", len(jo) >= 15 and all(l and j for l, j in jo), f"{len(jo)}개")
+    rec("절차도 조문 링크 data-law 가 laws/ 법령 이름", all(re.fullmatch(r"[가-힣ㆍ·\s]+", l) for l, _ in jo))
+    # 앵커 연결: 절차도 → 결과 / 결과 → 절차도
+    ids = re.findall(r'\bid="([^"]+)"', h)
+    rec("HTML id 중복 없음", len(ids) == len(set(ids)), f"중복 {len(ids) - len(set(ids))}")
+    hrefs = re.findall(r'href="#([^"]+)"', h)
+    rec("#앵커 링크 대상이 모두 존재(절차도↔결과 양방향)", hrefs and all(x in ids for x in hrefs), f"끊긴 {[x for x in hrefs if x not in ids][:3]}")
+    rec("단계→결과 링크 '인허가 결과 N건 ↓'와 결과→절차도 '절차도 N단계 ↑' 둘 다 있음", "인허가 결과" in S and "절차도" in h[h.find("</section>"):] and "단계 ↑" in h)
+    # 노출 금지
+    banned = ("구문서대비", "초안(ideacheck", "ideacheck", "스키마", "추진법령_후보", "적용조건", "절차-항만", "curated/screening", "procedures", ".json", "상태\":\"초안")
+    leak = [x for x in banned if x in b.decode("utf8", "ignore")]
+    rec("절차도: 구문서대비·상태·출처·스키마·후보 id·파일명 비노출(응답 전체)", not leak, str(leak))
+    rec("절차도: 내부 키 문자열이 md 에도 없음", not any(x in m for x in ("구문서대비", "추진법령_후보", "적용조건", "proc0-", "절차-")))
+    # 사업방식 적용조건
+    s, b, rg = chk(proc_gov, "항만-실시계획", "항만 국가")
+    rec("절차도: 항만×국가 재정사업이면 비관리청 절차가 나오지 않음(법 제9조는 비관리청 허가)", s == 200 and "비관리청 항만개발사업" not in rg.get("html", "") + rg.get("md", ""))
+    farm = {"공사.구분": "토목", "공사.시설": ["산업단지·공장·물류단지"], "공사.세부유형": ["농공단지"], "공사.행위": ["형질변경(땅 깎기·메우기·부지조성)"], "공사.사업방식": "국가 재정사업",
+            "시행자.구분": "공공(국가·지자체·공공기관)", "규모.부지면적_m2": 300000, "입지.무인도서": "아니오"}
+    s, b, rn = chk(farm, "산단-농공", "농공 선택")
+    rec("절차 없는 후보(산단-농공)를 골라도 절차도 섹션이 숨겨지고 정상 응답", s == 200 and "법정 절차도" not in rn.get("html", "") + rn.get("md", ""))
+    s, b, rn = chk({**farm, "공사.세부유형": ["일반산업단지"]}, "산단-일반", "일반산단 선택")
+    rec("절차 있는 후보(산단-일반)를 고르면 산업단지 절차도 표시", s == 200 and "법정 절차도" in rn.get("html", "") and "산업단지(지정" in rn.get("md", ""))
+    # 선택/제안 전환
+    road = {"공사.구분": "토목", "공사.시설": ["도로"], "공사.세부유형": ["일반국도"], "공사.행위": ["형질변경(땅 깎기·메우기·부지조성)"], "공사.사업방식": "국가 재정사업", "시행자.구분": "공공(국가·지자체·공공기관)", "규모.공사비_억원": 300, "입지.무인도서": "아니오"}
+    s, b, r0 = chk(road, None, "도로 제안")
+    s, b, r1 = chk(road, "도로-도로구역", "도로 선택")
+    h0, h1 = r0.get("html", ""), r1.get("html", "")
+    rec("절차도: 미선택이면 '제안 기준' 표시", "제안 기준" in sec(h0) and "법정 절차도" in h0 and "(제안 기준)" in r0.get("md", "") or "제안 기준" in r0.get("md", ""))
+    rec("절차도: 추진법령을 고르면 '제안 기준' 표시가 사라지고 같은 절차(선택)", "법정 절차도" in h1 and "제안 기준" not in sec(h1) and "도로구역" in sec(h1))
+    # 입력 오염
+    xs = "<script>alert(1)</script><img src=x onerror=alert(2)>"
+    for pick in (xs, 12345, "가" * 200, ["도로-도로구역"], {"a": 1}):
+        s, b, rr = chk(road, pick, "오염 선택")
+        hh = rr.get("html", "") + rr.get("html_page", "")
+        rec(f"절차도: 선택추진법령 오염값 {str(pick)[:12]!r} → 정상 응답·스크립트 비실행", s == 200 and alive(base) and "<script>alert(1)" not in hh and "onerror=alert(2)" not in hh and not leaks(b))
+    s, b, rx = chk(road, "도로-도로구역", xs)
+    hh = rx.get("html", "") + rx.get("html_page", "")
+    rec("절차도: 사업명에 스크립트 문구 → HTML 에서 이스케이프", s == 200 and "<script>alert(1)" not in hh and "<img src=x" not in hh)
+    # 응답 JSON(스크린 CLI): 절차도 JSON 구조·비노출
+    d = Path(tempfile.mkdtemp())
+    (d / "c.json").write_text(json.dumps({"id": "c", "이름": "c", "주소": "", "답": road, "자동조회": {"입지.공유수면": "아니오"}, "선택추진법령": "도로-도로구역"}, ensure_ascii=False), encoding="utf8")
+    subprocess.run([sys.executable, "-X", "utf8", "-I", str(ROOT / "scripts/screen.py"), str(d / "c.json"), "--out", str(d), "--format", "json"], cwd=ROOT, capture_output=True, timeout=300)
+    try: jj = json.loads((d / "c.screen.json").read_text(encoding="utf8"))
+    except Exception: jj = {}
+    pr0 = (jj.get("절차도") or [{}])[0]
+    rec("결과 JSON 절차도[]: 명칭·기준·단계(순·근거·주체·기한·앵커)", bool(pr0) and {"명칭", "기준", "단계", "연계"} <= set(pr0) and all({"순", "단계명", "단계", "근거", "주체", "기한", "앵커"} <= set(x) for x in pr0.get("단계", [])))
+    txt = json.dumps(jj.get("절차도"), ensure_ascii=False)
+    rec("결과 JSON 절차도에 구문서대비·상태·출처·스키마·내부 id 없음", not any(x in txt for x in ("구문서대비", "\"상태\"", "\"출처\"", "스키마", "추진법령_후보", "절차-도로")))
     # 7 경로 이탈
     for p in ("/../.env", "/%2e%2e/.env", "/..%2f.env", "/web/../.env", "/..\\.env", "/scripts/serve.py", "/.env", "/docs/PLAN.md", "/curated/screening/input-form.json"):
         s, b, _ = req(base, p)

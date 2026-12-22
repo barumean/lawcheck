@@ -136,8 +136,8 @@ rec("행정규칙은 카탈로그 링크만(법제처)", all(x["행정규칙"]["
 for f in sorted((CUR / "procedures").glob("*.json")):
     p = jl(f)
     st = p["단계목록"]
-    rec(f"{f.stem}: 주체는 배열({{from,to}}[]), 분기 시 조건 표기", all(isinstance(s["주체"], list) and s["주체"] and all("from" in a and "to" in a for a in s["주체"]) and
-        (len(s["주체"]) == 1 or all(a.get("조건") for a in s["주체"])) for s in st))
+    rec(f"{f.stem}: 주체는 배열({{from,to}}[]), 분기 시 조건 표기(여럿이면 조건이 하나 이상. 순차 전달 항목은 조건 생략 가능)", all(isinstance(s["주체"], list) and s["주체"] and all("from" in a and "to" in a for a in s["주체"]) and
+        (len(s["주체"]) == 1 or any(a.get("조건") for a in s["주체"])) for s in st))
     rec(f"{f.stem}: 순서 연속", [s["순"] for s in st] == list(range(1, len(st) + 1)))
     bad = []
     for s in st:

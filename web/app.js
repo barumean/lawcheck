@@ -206,6 +206,18 @@ function showResult(d) {
           const next = {...lastPayload}; if (b.dataset.selected) delete next["선택추진법령"]; else next["선택추진법령"] = b.dataset.driver;
           run(next, true); return;
         }
+        const j = ev.target.closest && ev.target.closest("a.jump");
+        if (j) {   // 절차 단계 ↔ 인허가 결과 항목 이동: 접힌 곳은 펼치고, 프레임이 늘어나 있으므로 바깥 창을 굴린다
+          ev.preventDefault();
+          const t = doc.getElementById(j.getAttribute("href").slice(1));
+          if (t) {
+            for (let p = t.parentElement; p; p = p.parentElement) if (p.tagName === "DETAILS") p.open = true;
+            fit();
+            const row = t.closest("tr") || t; row.classList.add("hit");
+            window.scrollTo(0, f.getBoundingClientRect().top + window.scrollY + t.getBoundingClientRect().top - 70);
+          }
+          return;
+        }
         const a = ev.target.closest && ev.target.closest("a.jo");
         if (a) { ev.preventDefault(); openArticle(a.dataset.law, a.dataset.jo, a.href); }
       });
