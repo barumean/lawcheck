@@ -1,25 +1,25 @@
 # curated/ — 정리본 (raw와 분리 관리)
 
 `laws/`(legalize-kr 원문, raw)를 근간으로 하되, 여기서 파생·정리한 자료를 별도로 관리한다.
-**raw는 `scripts/sync.sh`가 통째로 덮어쓰지만, curated/는 sync의 영향을 받지 않는다.**
+**raw는 `scripts/sync.sh`가 통째로 덮어쓰지만, 수작업 정리본은 sync의 영향을 받지 않는다.**
 
 | 경로 | 내용 | 생성 방식 |
 |---|---|---|
-| `consolidations/graph.json` | 의제 조항 74개의 각 호를 파싱한 의제 관계 그래프 (모조항 → 피의제 법령·조문, 호 원문 포함) | 자동 — `scripts/build_consolidation_graph.py` |
-| `consolidations/reverse-index.json` | 피의제 조문 → 이를 의제해 주는 모조항 역인덱스 (285종) | 자동 — 〃 |
+| `consolidations/graph.json` | 의제 관계 그래프 (모조항 → 피의제 법령·조문, 호 원문 포함). 유형: 인허가의제, 사업인정의제, 심의의제, 역방향 | 자동 — `scripts/build_consolidation_graph.py` |
+| `consolidations/reverse-index.json` | 피의제 조문 → 이를 의제해 주는 모조항 역인덱스 (인허가의제, 사업인정의제) | 자동 — 〃 |
 | `consolidations/graph.md` | 의제 관계 요약표 (사람이 읽는 용) | 자동 — 〃 |
 | `checklists/00~07_*.md` | 사업유형별 절차·인허가 체크리스트 (조문 대조 검증) | 수작업 큐레이션 |
+| `annexes/{법령명}/*.md` | 주요 별표 본문. raw에는 별표 제목과 링크만 있다. 목록은 `data/annex-list.tsv` | 국가법령정보센터 파일 변환본 — `scripts/annexes.py` |
+| `thresholds/` | 환경영향평가·재해영향평가 대상 별표를 규모 기준까지 구조화한 것 | 자동추출(검수 전) — `scripts/build_thresholds.py` |
+| `lawcode/` | 인용 검사, 위임 관계, 피인용 역인덱스 | 자동 — `scripts/build_lawcode.py` |
 
 ## 갱신 규칙
 
-- **자동 생성물**(consolidations/)은 raw 동기화 후 `python3 scripts/build_consolidation_graph.py`로
-  재생성한다. 직접 수정하지 말 것.
-- **수작업 큐레이션**(checklists/)은 법령 개정으로 조문이 이동·개정될 수 있으므로,
-  raw 동기화 후 인용 조문의 존재를 확인한다:
-  ```bash
-  grep -m1 "^##### 제57조 " laws/도시및주거환경정비법/법률.md
-  ```
-- 체크리스트의 조문 인용은 작성 시점에 전수 `laws/` 원문과 대조 검증되었다.
+- **자동 생성물**(consolidations/, lawcode/)은 `scripts/sync.sh`가 raw 동기화 후 다시 만든다. 직접 수정하지 말 것.
+- **수작업 큐레이션**(checklists/, `data/permits.json`)은 법령 개정으로 조문이 옮겨지거나 삭제될 수 있다.
+  `scripts/sync.sh`가 마지막에 `scripts/verify_citations.py`를 실행해 조문 번호·제목, 의제 항목이 원문과
+  다른 곳을 `[깨짐]`으로 알려주므로 그곳을 고친다. 이 검증은 인용이 실제로 있는지만 보며, 설명이 맞는지는 원문을 읽고 확인한다.
+- **별표**(annexes/)는 법령이 개정되면 `[확인]`으로 알려준다. `scripts/annexes.py` 머리말의 순서대로 다시 받는다.
 
 ## 체크리스트 목록
 

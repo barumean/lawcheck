@@ -6,21 +6,30 @@ Claude Code 스킬(`/permit-law`)의 백엔드 데이터로 사용되며, 오프
 
 ## 구성
 
-- **135개 법령, 399개 파일** (법률 + 시행령 + 시행규칙), 7개 카테고리
+- **156개 법령, 454개 파일** (법률 + 시행령 + 시행규칙), 7개 카테고리
 - 각 법령은 마크다운 1파일, YAML frontmatter에 법령MST·법령ID·공포/시행일자·소관부처·law.go.kr 출처 포함
 
 ```
-laws/{법령명}/            [raw] 법령 전문 (법률.md, 시행령.md, 시행규칙.md) — sync가 덮어씀
+laws/{법령명}/            [raw] 기준일에 시행 중인 법령 전문 (법률.md, 시행령.md, 시행규칙.md) — sync가 덮어씀
+laws-pending/{법령명}/    [raw] 공포됐지만 기준일에 시행 전인 판본과 조별 시행일(articles.json) — sync가 덮어씀
 data/law-list.tsv         수록 법령 목록 (카테고리 \t 법령명) — 동기화 기준
+data/aliases.tsv          법령 약칭·옛 이름 → 수록 법령 (조회에 사용)
+data/annex-list.tsv       본문을 보관할 별표 목록
 data/laws.json            법령 메타데이터 카탈로그 (자동 생성)
-data/permits.json         인허가 항목 76개 → 근거 법령·조문 매핑 (조문 대조 검증됨)
-data/consolidations.json  인허가 의제 조항 74개 위치 (조문 제목 기준 자동 추출)
+data/sync-meta.json       마지막 동기화의 원본 커밋, 기준일, 일시 (자동 생성)
+data/permits.json         인허가 항목 183개 → 근거 법령·조문 매핑 (조문 번호·제목 대조 검증됨)
+data/consolidations.json  의제 조항 위치 (자동 추출)
 curated/                  [정리본] raw에서 파생한 자료 — sync 영향 없음 (curated/README.md 참조)
-  consolidations/         의제 관계 그래프: 각 호 파싱 845건, 피의제 조문 역인덱스 285종
+  consolidations/         의제 관계 그래프: 의제 조항 310개, 의제 항목 1,965건, 의제되는 조문 440종
+  annexes/                주요 별표 본문 23건 (전용·개발행위 기준, 평가 대상, 의제 목록 등)
   checklists/             사업유형별 절차·인허가 체크리스트 8종 (공통/개발행위/주택/정비/도시개발/산단/물류/관광)
   lawcode/                인용 검사(삭제·부존재 조문 인용 후보)·위임 그래프
   thresholds/             별표 구조화: 환경영향평가법 시행령 별표2·3·4, 자연재해대책법 시행령 별표1 (자동추출, 검수 전)
-scripts/sync.sh           legalize-kr에서 raw 재동기화 + 인덱스 재생성
+scripts/lookup.py         통합 조회: 인허가명·조문·별표·법령 이름으로 찾기 (사람용 출력, --json)
+scripts/sync.sh           legalize-kr에서 raw 재동기화 + 인덱스 재생성 + 인용 검증
+scripts/build_current.py  legalize-kr 이력 → laws/(현행), laws-pending/(시행 예정) 생성
+scripts/verify_citations.py  정리본(인허가·체크리스트·별표·약칭)이 인용한 조문이 원문과 맞는지 확인
+scripts/annexes.py        별표 본문 보관 상태 확인, 다시 받을 별표 안내, 저장
 scripts/build_index.py    laws/ → laws.json, consolidations.json 생성
 scripts/build_consolidation_graph.py  의제 조항 각 호 파싱 → curated/consolidations/ 생성
 scripts/build_lawcode.py  법령을 코드로 읽기: 인용 해석(링크 검사)·위임 그래프 → curated/lawcode/ 생성
@@ -48,18 +57,18 @@ tests/scenarios/                     검증용 가상 사업 정답셋
 ## 사용
 
 ```bash
-# 인허가 항목의 근거 조문 찾기
-python3 -c "import json; [print(p) for p in json.load(open('data/permits.json')) if '산지전용' in p['인허가명']]"
-
-# 법령 본문에서 조문 찾기
-grep -n -A 20 "^##### 제14조 " laws/산지관리법/법률.md
-
-# 전체 법령 키워드 검색
-grep -rn "인허가 의제" laws/
+python -X utf8 scripts/lookup.py 산지전용                # 인허가명·조문 제목·별표 제목에서 찾기 (없으면 본문)
+python -X utf8 scripts/lookup.py "산지관리법 제14조"       # 조문 본문 + 하위법령, 별표, 의제 관계, 시행 전 개정
+python -X utf8 scripts/lookup.py "국토계획법 시행령 51조"   # 약칭 가능
+python -X utf8 scripts/lookup.py "농지법 시행령 별표 1"     # 별표
+python -X utf8 scripts/lookup.py 사도법                   # 법령 개요
 
 # Claude Code에서
 /permit-law  (또는 인허가 관련 질문 시 자동 활성화)
 ```
+
+긴 목록은 줄여서 보여주며 `--all`을 붙이면 전부, `--json`을 붙이면 전체 결과가 JSON으로 나옵니다.
+MCP 서버 등 다른 프로그램에서는 `scripts/lookup.py`의 `query()`를 부르면 같은 결과를 dict로 받습니다.
 
 ## 스크리닝 사용법
 
@@ -112,19 +121,22 @@ python -X utf8 scripts/serve.py --port 9000 --no-browser   # 포트 지정·브�
 법령은 수시로 개정되므로 주기적으로 동기화하세요.
 
 ```bash
-scripts/sync.sh                              # legalize-kr 최신본 반영 + 인덱스 재생성
-python3 scripts/build_consolidation_graph.py # 의제 관계 그래프 재생성
-python3 scripts/build_lawcode.py             # 인용 검사·위임 그래프 재생성 (sync.sh가 자동 실행)
+scripts/sync.sh                              # legalize-kr 최신본 반영 + 인덱스·그래프 재생성 + 검증
+python -X utf8 scripts/verify_citations.py   # 인용 검증만 다시 실행
+python -X utf8 scripts/annexes.py todo       # 다시 받아야 할 별표 (받는 방법은 파일 머리말 참고)
 ```
 
 - 법령 추가/제외: `data/law-list.tsv` 수정 후 `scripts/sync.sh` 실행
-- `data/permits.json`과 `curated/checklists/`는 수작업 큐레이션이므로 sync가 덮어쓰지 않음.
-  법령 개정으로 조문이 이동하면 직접 갱신 필요 (조문 존재 여부는 grep으로 확인 가능)
-- legalize-kr는 파이프라인 개선 시 force-push될 수 있으며, sync.sh가 이를 감안해 hard reset 방식으로 받아옴
+- `data/permits.json`, `curated/checklists/`, `curated/annexes/`는 sync가 덮어쓰지 않음.
+  법령 개정으로 조문이 옮겨지거나 삭제되면 sync 마지막의 검증이 `[깨짐]`으로, 다시 받을 별표는 `[확인]`으로 알려주므로 그곳을 고침
+- 의제 그래프 생성 중 `[경고]`가 나오면 새 의제 조항이거나 손으로 적어 둔 인용이 원문과 달라진 것이므로
+  `scripts/build_consolidation_graph.py`의 표를 원문에 맞게 고침
+- legalize-kr는 force-push될 수 있어 sync.sh는 원격 최신본을 fetch해 git 이력만 읽음 (클론의 브랜치·작업 파일은 건드리지 않음)
 
 ## 주의
 
-수록 데이터는 동기화 시점에 공포돼 있던 판본입니다. 일부는 아직 시행일이 오지 않은 **시행 예정 판본**이라
-지금 적용되는 조문과 다를 수 있습니다. 법령별 시행일과 시행 예정 여부는 `curated/screening/law-status.json`
-(`python -X utf8 scripts/build_law_status.py`, 기준일 기본값은 실행 당일. 동기화 후 다시 실행)을 보세요. 법적 판단에는 [국가법령정보센터](https://www.law.go.kr)
+`laws/`는 **기준일(마지막 동기화 날짜, `data/sync-meta.json`)에 시행 중인 조문**입니다. 공포됐지만 그때 시행 전인 개정은
+`laws-pending/`에 따로 있고, `scripts/lookup.py`가 "개정 예정"으로 함께 보여줍니다. 기준일 뒤에 시행된 개정은 다시 동기화해야
+반영됩니다. 조·항·호 단위로 나눈 시행일은 부칙을 읽어 계산한 것이며, 별표·별지만 따로 늦게 시행되는 경우는 구분하지 못합니다.
+법령별 시행일은 `curated/screening/law-status.json`을 보세요. 법적 판단에는 [국가법령정보센터](https://www.law.go.kr)
 원문(각 파일 frontmatter의 `출처` 링크)으로 최신성을 확인하세요. 이 저장소는 참고용이며 법률 자문이 아닙니다.

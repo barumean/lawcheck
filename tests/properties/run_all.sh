@@ -7,6 +7,7 @@ run python -X utf8 -I scripts/lawcheck.py --selfcheck
 run python -X utf8 -I scripts/landuse_lookup.py --selftest
 run python -X utf8 -I tests/check_curated.py
 run python -X utf8 -I tests/score.py --selftest
+run python -X utf8 -I tests/test_tools.py
 tmp=$(mktemp -d)
 run sh tests/screening/run_cases.sh inputs "$tmp/inputs"
 run sh tests/screening/run_cases.sh inputs-full "$tmp/full"
