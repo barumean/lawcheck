@@ -782,7 +782,8 @@ def consolidation_index(extra=()):
     g = json.loads(GRAPH.read_text(encoding="utf-8"))
     out = defaultdict(list)
     for e in g if isinstance(g, list) else g.get("항목", []):
-        out[(norm_law(e["법령"]), e["조문"])] += e.get("항목") or []
+        # 호 목록이 아닌 한 문장짜리 의제("본문")는 뺀다. 요건이 추진법령 인허가와 다를 수 있다(항만법 제98조②는 기본계획 고시)
+        out[(norm_law(e["법령"]), e["조문"])] += [h for h in e.get("항목") or [] if h.get("호") != "본문"]
     return out
 
 
@@ -981,6 +982,8 @@ def load_deemed():
         return out
     for e in json.loads(p.read_text(encoding="utf-8")):
         src = {"법령": e["법령"], "조문": e["조문"], "제목": e.get("조문제목", ""), "항": e.get("항", "")}
+        if " 시 " in e.get("판단", "") and any(h.get("호") == "본문" for h in e.get("항목", [])):
+            src["제목"] = e["판단"].split(" 시 ")[0]   # 한 문장짜리 의제: 조문 제목('행위제한 등') 대신 무엇을 받으면 의제되는지('정비구역 행위허가')
         for h in e.get("항목", []):
             for q in h.get("인용", []):
                 for jo in q.get("조문", []):
@@ -1325,25 +1328,22 @@ def art_head(x):
     return str(x).split(",")[0].strip()
 
 
+def deemed_names(r):
+    """이 항목을 갈음하는 허가 이름 두 개까지(같은 이름은 한 번)"""
+    names = [m.group(1) if (m := re.search(r"\(([^()]+)\)\s*$", x)) else x for x in r["의제"]]
+    return list(dict.fromkeys(names))[:2]
+
+
 def deemed_text(r):
     """의제 표시: '＊의제 가능(건축허가 시, 관계기관 협의 필요)' — 협의된 사항에 한해 의제되므로 단정하지 않는다"""
-    out = []
-    for x in r["의제"][:2]:
-        m = re.search(r"\(([^()]+)\)\s*$", x)
-        out.append(f"＊의제 가능({m.group(1) if m else x} 시, 관계기관 협의 필요)")
-    return "; ".join(out)
+    return "; ".join(f"＊의제 가능({name} 시, 관계기관 협의 필요)" for name in deemed_names(r))
 
 
 def deemed_lines(r):
     """＊의제 줄: 추진법령 기준 표시 + 이 결과의 다른 허가가 갈음하는 표시(같은 허가를 두 번 적지 않는다)"""
     first = r.get("추진의제_표시", "")
     out = [first] if first else []
-    for x in r["의제"][:2]:
-        m = re.search(r"\(([^()]+)\)\s*$", x)
-        name = m.group(1) if m else x
-        if name[:4] not in first:
-            out.append(f"＊의제 가능({name} 시, 관계기관 협의 필요)")
-    return out
+    return out + [f"＊의제 가능({name} 시, 관계기관 협의 필요)" for name in deemed_names(r) if name[:4] not in first]
 
 
 ISLAND_LAW = "무인도서의 보전 및 관리에 관한 법률"

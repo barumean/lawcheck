@@ -35,7 +35,8 @@ class Data:
         self.permits = jload(ROOT / "data" / "permits.json")
         self.permit_by_name = {p["인허가명"]: p for p in self.permits}
         self.graph = jload(ROOT / "curated" / "consolidations" / "graph.json")
-        self.graph_by_key = {(g["법령"], g["조문"]): g for g in self.graph}
+        # 한 조문에 항별 항목이 여럿이면 앞의 것(호 목록이 있는 본 조항)을 쓴다
+        self.graph_by_key = {(g["법령"], g["조문"]): g for g in reversed(self.graph)}
         self.main = jload(RULES / "main-permits.json")["규칙"]
         self.triggers = jload(RULES / "triggers.json")["규칙"]
         self.assess = jload(RULES / "assessments.json")
