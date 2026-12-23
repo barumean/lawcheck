@@ -237,7 +237,8 @@ def main():
     for rel, arts_ in by_article.items():   # 조별 날짜는 부칙에서 계산되는 날짜 중 하나여야 함
         calc = {x.isoformat() for a, b in addenda(PENDING / rel).values() for x in a + b}
         tail = parse(PENDING / rel)[2]   # 단서의 '각 호' 목록·적용례에 적힌 날짜까지
-        calc |= {date(*map(int, m)).isoformat() for m in re.findall(r"(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일", tail)}
+        # date()로 만들지 않는다: 원문에 '2007년 6월 31일' 같은 없는 날짜가 있다
+        calc |= {f"{y}-{int(m):02d}-{int(d):02d}" for y, m, d in re.findall(r"(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일", tail)}
         for block in re.split(r"^(?=부칙)", tail, flags=re.M):
             m = re.match(rf"부칙[^\n]*<[^>\n]*,\s*{D}", block)
             if m:

@@ -15,7 +15,6 @@ import copy
 import json
 import re
 import sys
-from datetime import date
 from pathlib import Path
 
 ENGINE_VERSION = "0.3.0"
@@ -1290,7 +1289,7 @@ def run(card, D=None):
         confirm.append({"항목": o["평가"] + " 대상 여부", "사유": o["사유"], "확인방법": "원문 조문 / 시행령 별표"})
     confirm.append({"항목": "지역·조례·고시", "사유": "시·도·시군구 조례의 강화 기준, 고시·업무처리요령, 권한 위임은 이 엔진이 다루지 않는다", "확인방법": "조례 / 고시"})
     thr_info = {tid: {"확인일": t.get("확인일"), "법령_현행": t.get("법령_현행"), "검토상태": t.get("검토상태")} for tid, t in D.tables.items()}
-    laws_mt = date.fromtimestamp((ROOT / "data" / "laws.json").stat().st_mtime).isoformat()
+    sync = jload(ROOT / "data" / "sync-meta.json")
     for d in deems:
         for h in d["호"]:
             h.pop("_cites", None)
@@ -1299,7 +1298,7 @@ def run(card, D=None):
     return {
         "card_id": card.get("id"),
         "엔진버전": ENGINE_VERSION,
-        "데이터기준": {"laws_sync": f"data/laws.json 갱신일 {laws_mt}", "thresholds": thr_info, "카드_기준일": card.get("기준일")},
+        "데이터기준": {"laws_sync": f"기준일 {sync['기준일']} (legalize-kr {sync['원본커밋'][:7]})", "thresholds": thr_info, "카드_기준일": card.get("기준일")},
         "주된_인허가": clean(mains),
         "의제": clean(deems),
         "별도_인허가": [{k: v for k, v in s.items() if not k.startswith("_")} for s in sep],

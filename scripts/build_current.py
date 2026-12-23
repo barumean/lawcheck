@@ -7,8 +7,9 @@ legalize-kr 최신 파일은 '공포된' 최신 판본이라 시행 전 개정�
 시행일은 판본의 시행일자(본 시행일)이고, 부칙 단서가 따로 정한 조·항·호·목은 그 날짜를 쓴다.
 "공포 후 N개월이 경과한 날"은 기간 만료 다음 날이다.
 laws-pending/ 는 최신 판본(머리말 시행일자 = 첫 미시행일). dates.json 은 파일별, articles.json 은 조별 미시행일.
+어느 원본으로 만들었는지는 data/sync-meta.json 에 남긴다.
 
-사용: python -X utf8 scripts/build_current.py [--src .cache/legalize-kr] [--date YYYY-MM-DD] [--check]
+사용: python -X utf8 scripts/build_current.py [--src .cache/legalize-kr] [--ref origin/main] [--date YYYY-MM-DD] [--check]
       --check: 쓰지 않고 지금 파일과 다른 것만 알린다.
 한계: 별표·별지의 분리 시행, "전단·후단·단서" 단위 분리는 반영하지 않는다(해당 항·호 전체를 그 날짜로 봄).
 표준 라이브러리와 git 만.
@@ -22,7 +23,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -62,10 +63,10 @@ def blobs(src, oids):
     return out
 
 
-def history(src, paths):
+def history(src, ref, paths):
     """{경로: [oid, …]} 오래된 것부터"""
     hist = {p: [] for p in paths}
-    for line in git(src, "log", "--raw", "--no-abbrev", "--no-renames", "--format=%H", "HEAD", "--", "kr").decode("utf-8").split("\n"):
+    for line in git(src, "log", "--raw", "--no-abbrev", "--no-renames", "--format=%H", ref, "--", "kr").decode("utf-8").split("\n"):
         if line.startswith(":"):
             meta_, path = line.split("\t", 1)
             oid = meta_.split()[3]
@@ -416,7 +417,8 @@ def current(versions, base):
     body = "".join(units[k] if units[k].endswith("\n") else units[k] + "\n" for k in order)
     text = head + "\n---\n" + body.rstrip("\n") + "\n\n" + parsed[-1][3]
     if norm("".join(split(text)[1].values())) == norm("".join(parsed[-1][1].values())):
-        return None, [], clash, {}                      # 본문이 같으면 예정본을 두지 않는다
+        # 본문이 같으면 예정본을 두지 않는다. 별표만 바꾸는 미시행 개정이면 머리말은 시행 중인 판본 것을 쓴다.
+        return text if main_date(top) > base else None, [], clash, {}
     arts = {}
     for j in range(first, len(versions)):
         for k in changed(j):
@@ -446,6 +448,7 @@ def write(path, text, check, changed):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--src", default=str(ROOT / ".cache" / "legalize-kr"))
+    ap.add_argument("--ref", default="origin/main", help="읽을 커밋(기본: 마지막으로 받은 원격 최신본)")
     ap.add_argument("--date", type=date.fromisoformat, default=date.today())
     ap.add_argument("--check", action="store_true")
     a = ap.parse_args()
@@ -454,15 +457,17 @@ def main():
     if git(a.src, "rev-parse", "--is-shallow-repository").strip() == b"true":
         sys.exit("이력이 필요하다: git -C %s fetch --unshallow --filter=blob:none origin" % a.src)
     tree = {}
-    for line in git(a.src, "ls-tree", "-r", "HEAD", "--", "kr").decode("utf-8").splitlines():
+    for line in git(a.src, "ls-tree", "-r", a.ref, "--", "kr").decode("utf-8").splitlines():
         info, path = line.split("\t", 1)
         parts = path.split("/")
         if len(parts) == 3 and parts[1] in set(names) and path.endswith(".md"):
             tree[path] = info.split()[2]
     missing = sorted(set(names) - {p.split("/")[1] for p in tree})
     tops = blobs(a.src, tree.values())
+    # 옛 법령을 폐지하려고 낸 규칙(조가 없거나 제0조뿐)은 뺀다. 현행 파일과 제목이 같아 조문 조회를 가린다.
+    tree = {p: o for p, o in tree.items() if re.search(r"(?m)^#+ 제[1-9]\d*조", tops[o].split("\n## 부칙")[0])}
     maybe = [p for p, o in tree.items() if may_be_pending(tops[o], a.date)]
-    hist = history(a.src, maybe)
+    hist = history(a.src, a.ref, maybe)
     for p in maybe:       # 최근 판본만 본다
         hist[p] = hist[p][-30:]
     allb = blobs(a.src, [o for v in hist.values() for o in v])
@@ -474,7 +479,7 @@ def main():
         if path in hist:
             cur, days, clash, arts = current([allb[o] for o in hist[path]], a.date)
             clashes += [(rel, *c) for c in clash]
-        write(LAWS / rel, cur if days else top, a.check, changed)
+        write(LAWS / rel, cur or top, a.check, changed)
         if days:
             dates[rel] = days
             by_art[rel] = arts
@@ -492,6 +497,13 @@ def main():
     write(PENDING / "dates.json", json.dumps(dates, ensure_ascii=False, indent=1) + "\n", a.check, changed)
 
     write(PENDING / "articles.json", json.dumps(by_art, ensure_ascii=False, indent=1) + "\n", a.check, changed)
+    if not a.check:
+        commit, committed = git(a.src, "log", "-1", "--format=%H %cI", a.ref).decode().split()
+        info = {"원본": "https://github.com/legalize-kr/legalize-kr", "원본커밋": commit, "원본커밋일시": committed,
+                "기준일": a.date.isoformat(), "동기화일시": datetime.now().astimezone().isoformat(timespec="seconds"),
+                "법령": len(names) - len(missing), "파일": len(tree), "예정본": len(dates)}
+        (ROOT / "data" / "sync-meta.json").write_text(json.dumps(info, ensure_ascii=False, indent=1) + "\n",
+                                                      encoding="utf-8", newline="\n")
 
     print("기준일 %s: 파일 %d, 예정본 %d, %s %d" % (a.date, len(tree), len(dates), "다름" if a.check else "씀", len(changed)))
     for c in changed:
