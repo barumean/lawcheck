@@ -1,46 +1,29 @@
 #!/usr/bin/env bash
-# legalize-kr 저장소에서 data/law-list.tsv에 등재된 법령을 다시 받아와 laws/를 갱신하고
-# 인덱스(data/laws.json, data/consolidations.json)를 재생성한다.
+# legalize-kr 최신본으로 laws/를 갱신하고, 인덱스 재생성과 인용 검증까지 실행한다.
 #
 # 사용법: scripts/sync.sh [legalize-kr 클론 경로]
-#   경로를 주지 않으면 .cache/legalize-kr에 shallow clone/pull 한다.
+#   경로를 주지 않으면 최근 3년 이력만 임시 폴더에 받아 쓰고 지운다 (약 30MB, 1분 이내).
+#   경로를 주면 그 클론의 HEAD를 읽는다. 브랜치나 작업 폴더는 바꾸지 않는다.
+#
+# 종료 코드: 0 정상 / 1 원본에 없는 법령이나 깨진 인용이 있음 (갱신 자체는 끝난 상태) / 2 실행하지 못함
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SRC="${1:-$ROOT/.cache/legalize-kr}"
-REPO_URL="https://github.com/legalize-kr/legalize-kr.git"
 
-if [ ! -d "$SRC/.git" ]; then
-  mkdir -p "$(dirname "$SRC")"
-  git clone --depth 1 "$REPO_URL" "$SRC"
+if [ $# -ge 1 ]; then
+  SRC="$1"
+  git -C "$SRC" rev-parse --verify --quiet HEAD:kr > /dev/null 2>&1 || { echo "legalize-kr 클론이 아님: $SRC" >&2; exit 2; }
 else
-  # legalize-kr는 force-push가 있을 수 있어 fetch + hard reset으로 동기화한다
-  git -C "$SRC" fetch --depth 1 origin main
-  git -C "$SRC" reset --hard origin/main
+  SRC="$(mktemp -d)"
+  trap 'rm -rf "$SRC"' EXIT
+  git clone --quiet --no-checkout --filter=blob:none --single-branch --branch main \
+    --shallow-since="3 years ago" https://github.com/legalize-kr/legalize-kr.git "$SRC" || exit 2
 fi
 
-missing=0
-while IFS=$'\t' read -r _cat name; do
-  [ -z "$name" ] && continue
-  if [ -d "$SRC/kr/$name" ]; then
-    mkdir -p "$ROOT/laws/$name"
-    rm -f "$ROOT/laws/$name"/*.md
-    cp "$SRC/kr/$name"/*.md "$ROOT/laws/$name/"
-  else
-    echo "누락: $name (legalize-kr에 디렉토리 없음)" >&2
-    missing=1
-  fi
-done < "$ROOT/data/law-list.tsv"
-
-# 목록에서 빠진 법령 디렉토리는 정리한다
-for d in "$ROOT"/laws/*/; do
-  name="$(basename "$d")"
-  if ! grep -q $'\t'"$name"'$' "$ROOT/data/law-list.tsv"; then
-    echo "목록에 없어 삭제: laws/$name" >&2
-    rm -rf "$d"
-  fi
-done
-
+rc=0
+python3 "$ROOT/scripts/sync_laws.py" "$SRC" || rc=$?
+[ $rc -le 1 ] || exit 2   # 목록 오류 등으로 laws/를 갱신하지 못함
 python3 "$ROOT/scripts/build_index.py"
 python3 "$ROOT/scripts/build_consolidation_graph.py"
-[ "$missing" -eq 0 ] && echo "동기화 완료" || { echo "일부 법령 누락 — 위 로그 확인" >&2; exit 1; }
+python3 "$ROOT/scripts/verify_citations.py" || rc=1
+exit $rc
