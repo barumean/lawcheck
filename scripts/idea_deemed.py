@@ -22,7 +22,7 @@ def refs(jo):
 def load():
     dm=json.load(open('curated/screening/driver-map.json',encoding='utf-8'))
     cands=dm['후보'] if '후보' in dm else dm
-    g=[e for e in json.load(open('curated/consolidations/graph.json',encoding='utf-8')) if e['유형']=='인허가의제']
+    g=[e for e in json.load(open('curated/consolidations/graph.json',encoding='utf-8')) if e['유형']=='인허가의제' and all(h['호']!='본문' for h in e['항목'])]  # 한 문장짜리 의제(호 '본문')는 요건이 달라 뺀다
     g.append(json.load(open('curated/screening/deemed-extra-지역개발.json',encoding='utf-8')))
     m=[x for x in json.load(open('curated/screening/factors.merged.json',encoding='utf-8'))['항목'] if not x.get('영향평가')]
     return cands,g,m
